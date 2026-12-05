@@ -492,6 +492,57 @@ fn stores(program: &larp_shader::NativeProgram) -> bool {
     })
 }
 
+impl Shader {
+    /// Whether its console code can write through unordered access: an
+    /// image store or atomic, or a buffer, flat or global store or atomic
+    /// (not to scratch memory), or code or a container that does not
+    /// decode. Jumps are not counted, unlike [`stores`]. For the wait
+    /// limit's never-skip rule (`safewait`).
+    pub(crate) fn writes_unordered(&self) -> bool {
+        use larp_shader::{Container, FourCC};
+        let Ok(c) = Container::parse(&self.container) else { return true };
+        let Some(part) = c.part(FourCC::DXIL) else { return true };
+        let Ok(programs) = larp_shader::native_programs(part.data) else { return true };
+        programs.is_empty() || programs.iter().any(writes_unordered)
+    }
+
+    /// The title's name of it (`PS_<name>_<hash>_Wrapped`), as its
+    /// container holds it.
+    pub(crate) fn entry_name(&self) -> Option<&str> {
+        entry_name(&self.container)
+    }
+}
+
+/// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
+/// container holds it.
+fn entry_name(container: &[u8]) -> Option<&str> {
+    const END: &[u8] = b"_Wrapped";
+    let end = container.windows(END.len()).position(|w| w == END)? + END.len();
+    let start = container[..end]
+        .iter()
+        .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+        .map_or(0, |i| i + 1);
+    std::str::from_utf8(&container[start..end]).ok()
+}
+
+/// [`Shader::writes_unordered`] of one console program.
+fn writes_unordered(program: &larp_shader::NativeProgram) -> bool {
+    use larp_shader::gfx10::{Encoding, decode};
+    let Ok(code) = decode(&program.code) else {
+        return true;
+    };
+    code.iter().any(|i| {
+        let name = i.name();
+        match i.encoding {
+            Encoding::Mimg => name.is_none_or(|n| n.contains("store") || n.contains("atomic")),
+            Encoding::Mubuf | Encoding::Mtbuf | Encoding::Flat | Encoding::Global => {
+                name.is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
+            }
+            _ => false,
+        }
+    })
+}
+
 /// Whether a console program can store to a texture through unordered
 /// access: an image store or atomic, or code that does not decode. With
 /// [`stores`] these are all of a program's unordered-access writes.
@@ -963,6 +1014,8 @@ mod created;
 pub(crate) mod host;
 mod make;
 mod pipelog;
+mod prewarm;
+mod safewait;
 
 /// The 5 s line of host pipelines made on title threads, next to the
 /// frame line (`LARP_PIPELINE_LOG`; nothing when off).
@@ -1007,6 +1060,13 @@ pub fn feed_watchdog_at(at: usize) {
 /// (`make::holding_input`).
 pub fn holding_input() -> bool {
     make::holding_input()
+}
+
+/// The title's update thread begins a game tick (`crate::reflex::tick_begin`):
+/// the first after a stretch of frames with none ends a load, and the
+/// opt-in wait limit skips nothing for a while (`safewait`).
+pub fn game_ticked() {
+    make::game_ticked();
 }
 
 /// Holds the calling title thread until every queued pipeline is made

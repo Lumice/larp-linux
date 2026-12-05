@@ -24,12 +24,18 @@
 //! shows whether the stalls turned into skips; and the line of a pipeline
 //! made after start-up says how many draws were skipped for it.
 //!
+//! What the limit must not skip (`super::safewait`) waits as without it:
+//! each such pipeline is said once, with why (a one-time pass by name or
+//! hash, a pixel shader that writes UAVs, a burst, the frames after the
+//! world's start or a load) and the shader that said so ([`never_skipped`]),
+//! and the skip line counts the draws kept so, by reason.
+//!
 //! Off, what it adds is a thread-local read where a pipeline is made from a
 //! blob or compiled and where a shader is translated, and a cached flag's
 //! read where a title thread or a worker makes one: nothing per draw.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -268,8 +274,47 @@ pub(crate) fn line() {
     }
     tracing::info!("{}", window_text(WINDOW.take()));
     if let Some(limit) = super::make::wait_limit() {
-        tracing::info!("{}", SKIPS.take().text(limit, SKIPPED_TOTAL.load(Relaxed)));
+        let kept: [u64; 6] = std::array::from_fn(|i| KEPT[i].swap(0, Relaxed));
+        tracing::info!("{}; {}", SKIPS.take().text(limit, SKIPPED_TOTAL.load(Relaxed)), kept_text(kept));
     }
+}
+
+/// Draws the never-skip rules kept from the wait limit since the last
+/// line, by [`super::safewait::Keep::index`].
+static KEPT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// Pipelines said by [`never_skipped`].
+static KEPT_KEYS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// A draw with pipeline `key` was not skipped by the wait limit, for `why`
+/// (`detail`: the shader that said so, if one did): counted, and said the
+/// first time for that pipeline. If the log is on.
+pub(super) fn never_skipped(key: &str, kind: &'static str, why: super::safewait::Keep, detail: Option<&str>) {
+    if !on() {
+        return;
+    }
+    KEPT[why.index()].fetch_add(1, Relaxed);
+    let first = {
+        let mut keys = KEPT_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = keys.get_or_insert_with(HashSet::new);
+        !keys.contains(key) && keys.insert(key.to_owned())
+    };
+    if first {
+        tracing::info!(
+            frame = crate::frame::current(),
+            key,
+            kind,
+            reason = why.text(),
+            shader = detail.unwrap_or("-"),
+            "pipeline never skipped by the wait limit (LARP_PIPELINE_WAIT_MS; said once per pipeline)"
+        );
+    }
+}
+
+/// The skip line's count of draws kept from the limit, by reason.
+fn kept_text(kept: [u64; 6]) -> String {
+    use super::safewait::Keep;
+    let parts: Vec<String> = Keep::ALL.iter().map(|k| format!("{} {}", kept[k.index()], k.text())).collect();
+    format!("kept from the limit: {} draws ({})", kept.iter().sum::<u64>(), parts.join(", "))
 }
 
 /// Draws skipped by the wait limit, and its waits, since the last line.
@@ -471,6 +516,16 @@ mod tests {
         let text = s.take().text(Duration::from_millis(4), 55);
         assert!(text.contains("[k09 graphics x10, k08 graphics x9,"), "{text}");
         assert!(text.contains("k02 graphics x3, 2 more]"), "{text}");
+    }
+
+    #[test]
+    fn kept_line_counts_by_reason() {
+        let text = kept_text([1, 0, 2, 30, 4, 5]);
+        assert_eq!(
+            text,
+            "kept from the limit: 42 draws (1 named one-time pass, 0 listed shader hash, 2 pixel shader writes a UAV, \
+             30 burst of pipelines not made, 4 after the world's start, 5 after a load)"
+        );
     }
 
     #[test]

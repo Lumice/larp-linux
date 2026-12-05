@@ -63,9 +63,16 @@ pub(crate) struct Pending {
     /// the one making it (for `super::pipelog`).
     waits: AtomicU64,
     /// Draws skipped for it because the opt-in wait limit
-    /// ([`pipeline_wait_budget`]) ran out before it was made (for
+    /// ([`wait_limits`]) ran out before it was made (for
     /// `super::pipelog`).
     skipped: AtomicU64,
+    /// The last frame a draw asked for it while it was not made, with the
+    /// wait limit on (a frame's asks are counted once per pipeline,
+    /// `super::safewait::Holds::ask`).
+    pending_frame: AtomicU64,
+    /// Whether its draws are never skipped by the wait limit for what its
+    /// shaders are, and what said so ([`Pending::never_skip`]).
+    never: OnceLock<Option<(super::safewait::Keep, String)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -90,6 +97,8 @@ impl Pending {
             base: None,
             waits: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
+            pending_frame: AtomicU64::new(u64::MAX),
+            never: OnceLock::new(),
         }
     }
 
@@ -110,6 +119,8 @@ impl Pending {
             base: Some(base.clone()),
             waits: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
+            pending_frame: AtomicU64::new(u64::MAX),
+            never: OnceLock::new(),
         }
     }
 
@@ -263,6 +274,23 @@ impl Pending {
             || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
+    /// Whether its draws are never skipped by the wait limit for what its
+    /// shaders are (`super::safewait::classify`: a one-time pass by name or
+    /// hash, or a pixel shader that writes through unordered access), and
+    /// what said so. Found at its first draw that would be limited.
+    fn never_skip(&self) -> Option<&(super::safewait::Keep, String)> {
+        self.never
+            .get_or_init(|| {
+                let stages: Vec<super::safewait::Stage<'_>> = self
+                    .shaders
+                    .iter()
+                    .map(|s| super::safewait::Stage { stage: s.stage, hash: &s.hash, name: s.entry_name() })
+                    .collect();
+                super::safewait::classify(&stages, |i| self.shaders[i].writes_unordered())
+            })
+            .as_ref()
+    }
+
     /// Its shaders with the title's names for them, from their containers
     /// (diagnostics).
     #[cfg(feature = "diagnostics")]
@@ -270,7 +298,7 @@ impl Pending {
         let named: Vec<String> = self
             .shaders
             .iter()
-            .map(|s| format!("{} {} {}", s.stage, s.hash, entry_name(&s.container).unwrap_or("?")))
+            .map(|s| format!("{} {} {}", s.stage, s.hash, s.entry_name().unwrap_or("?")))
             .collect();
         named.join(", ")
     }
@@ -288,18 +316,6 @@ pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, grap
     key.finalize().to_hex()[..32].to_owned()
 }
 
-/// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
-fn entry_name(container: &[u8]) -> Option<&str> {
-    const END: &[u8] = b"_Wrapped";
-    let end = container.windows(END.len()).position(|w| w == END)? + END.len();
-    let start = container[..end]
-        .iter()
-        .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-        .map_or(0, |i| i + 1);
-    std::str::from_utf8(&container[start..end]).ok()
-}
 
 /// A draw or dispatch with `p` was dropped while it was being made
 /// (diagnostics): its first such drop is said at once, with the shaders'
@@ -521,15 +537,25 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        if !p.lasting()
-            && !holding_input()
-            && let Some(budget) = pipeline_wait_budget()
+        let limits = if p.lasting() || holding_input() { None } else { wait_limits() };
+        // What must not be skipped waits as without the limit (`super::safewait`).
+        let kept = limits.and_then(|limits| {
+            let first_in_frame = p.pending_frame.swap(frame, Ordering::Relaxed) != frame;
+            let fixed = p.never_skip();
+            let kept = super::safewait::never_skip(&HOLDS, limits, frame, first_in_frame, fixed.map(|f| f.0));
+            if let Some(why) = kept {
+                super::pipelog::never_skipped(&p.key, p.kind(), why, fixed.map(|f| f.1.as_str()));
+            }
+            kept
+        });
+        if let Some(limits) = limits
+            && kept.is_none()
         {
             // A `quad_mask` variant with its base pipeline spends none of
             // the budget: `draw::State::quad_pipeline` draws with the base
             // while the variant is made (upstream 8a945e6, #1277).
             if p.base.is_none() {
-                wait_budgeted(p, frame, budget);
+                wait_budgeted(p, frame, limits.budget);
                 if p.made.get().is_none() {
                     // The draw is skipped (pop-in) rather than the frame stalled.
                     p.skipped.fetch_add(1, Ordering::Relaxed);
@@ -548,39 +574,61 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
-fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
-    let ms = raw?.trim().parse::<u64>().ok()?;
-    (ms > 0).then(|| Duration::from_millis(ms))
-}
-
 /// Opt-in per-frame wait limit (`LARP_PIPELINE_WAIT_MS=<ms>`) for
 /// graphics pipelines that are not [`Pending::lasting`]: title threads wait
 /// at most that long per title frame (over all threads together) for a
 /// worker to make one, never make it themselves, and the draw is skipped
-/// if it is not made by then (pop-in instead of a stall). Unset or 0:
+/// if it is not made by then (pop-in instead of a stall), unless it must
+/// not be (`super::safewait`: one-time passes, pixel shaders that write
+/// through unordered access, a load's burst, the frames after the world's
+/// start and after a load), which waits as without the limit. Unset or 0:
 /// the default waits ([`waits_for_all`], [`wait`]), unchanged. Not used
 /// while the title is held at its menu ([`holding_input`]).
 ///
 /// From upstream larp 15cdc7f (Logard0, "Add opt-in LARP_PIPELINE_WAIT_MS
-/// budgeted wait for graphics pipelines"), applied by hand.
-fn pipeline_wait_budget() -> Option<Duration> {
-    static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(std::env::var("LARP_PIPELINE_WAIT_MS").ok().as_deref());
-        if let Some(d) = budget {
-            tracing::info!(
-                budget_ms = d.as_millis() as u64,
-                "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS); draws \
-                 whose pipeline is not made within it are skipped"
+/// budgeted wait for graphics pipelines"), applied by hand; without the
+/// never-skip rules it left the scene dark after a load (the exposure
+/// reset skipped).
+fn wait_limits() -> Option<&'static super::safewait::Limits> {
+    static LIMITS: OnceLock<Option<super::safewait::Limits>> = OnceLock::new();
+    LIMITS
+        .get_or_init(|| {
+            let var = |name: &str| std::env::var(name).ok();
+            let limits = super::safewait::Limits::parse(
+                var("LARP_PIPELINE_WAIT_MS").as_deref(),
+                var("LARP_PIPELINE_WAIT_MAX_PENDING").as_deref(),
+                var("LARP_PIPELINE_WAIT_HOLD_FRAMES").as_deref(),
             );
-        }
-        budget
-    })
+            if let Some(l) = &limits {
+                tracing::info!(
+                    budget_ms = l.budget.as_millis() as u64,
+                    max_pending = l.max_pending,
+                    hold_frames = l.hold_frames,
+                    "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS); draws \
+                     whose pipeline is not made within it are skipped, except one-time passes, pixel shaders that \
+                     write UAVs, bursts of more than max_pending pipelines not made in a frame, and hold_frames \
+                     frames after the world's start, a load or a burst"
+                );
+            }
+            limits
+        })
+        .as_ref()
 }
+
+/// The frames in which the wait limit skips nothing (`super::safewait`).
+static HOLDS: super::safewait::Holds = super::safewait::Holds::new();
 
 /// The opt-in wait limit, if it is on (for `super::pipelog`'s line).
 pub(super) fn wait_limit() -> Option<Duration> {
-    pipeline_wait_budget()
+    wait_limits().map(|l| l.budget)
+}
+
+/// A game tick begins (`super::game_ticked`): the first after frames with
+/// none ends a load (`super::safewait::Holds::ticked`).
+pub(super) fn game_ticked() {
+    if let Some(limits) = wait_limits() {
+        HOLDS.ticked(crate::frame::current(), limits.hold_frames);
+    }
 }
 
 /// Whether a draw or dispatch whose pipeline is being made waits for it,
@@ -1207,6 +1255,10 @@ pub fn wait_until_all_made() {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
+    if let Some(limits) = wait_limits() {
+        HOLDS.hold(crate::frame::current(), limits.hold_frames, super::safewait::Keep::AfterWorldStart);
+    }
+    super::prewarm::say();
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
@@ -1283,6 +1335,7 @@ fn progress() {
                     if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
+                    super::prewarm::say();
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -1399,7 +1452,7 @@ fn wait(p: &Pending, frame: u64) {
 
 /// Waits up to `budget` per title frame (shared across all threads) for a
 /// worker to finish `p`, never calling [`make_here`] on the title thread
-/// ([`pipeline_wait_budget`]). Counted in `super::pipelog`'s window.
+/// ([`wait_limits`]). Counted in `super::pipelog`'s window.
 fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
     let _zone = larp_tracy::zone!("pipeline: budgeted worker wait");
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
@@ -1889,14 +1942,15 @@ mod tests {
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {
-        assert_eq!(parse_wait_budget(None), None);
-        assert_eq!(parse_wait_budget(Some("")), None);
-        assert_eq!(parse_wait_budget(Some("0")), None);
-        assert_eq!(parse_wait_budget(Some(" 0 ")), None);
-        assert_eq!(parse_wait_budget(Some("-5")), None);
-        assert_eq!(parse_wait_budget(Some("invalid")), None);
-        assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
-        assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+        let budget = |raw| super::super::safewait::Limits::parse(raw, None, None).map(|l| l.budget);
+        assert_eq!(budget(None), None);
+        assert_eq!(budget(Some("")), None);
+        assert_eq!(budget(Some("0")), None);
+        assert_eq!(budget(Some(" 0 ")), None);
+        assert_eq!(budget(Some("-5")), None);
+        assert_eq!(budget(Some("invalid")), None);
+        assert_eq!(budget(Some("8")), Some(Duration::from_millis(8)));
+        assert_eq!(budget(Some(" 12 ")), Some(Duration::from_millis(12)));
     }
 
     #[test]

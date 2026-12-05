@@ -385,6 +385,8 @@ fn sleep_enabled() -> bool {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    // With or without the mode: a load's end for the wait limit.
+    crate::pipeline::game_ticked();
     let Some(api) = api() else { return };
     let frame = number();
     if sleep_enabled() {

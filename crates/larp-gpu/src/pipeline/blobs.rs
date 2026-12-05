@@ -399,7 +399,8 @@ thread_local! {
 /// `make`'s result and whether it was passed over: with `warming`, a
 /// graphics or mesh pipeline [`pipeline`] is asked for on this thread
 /// meanwhile is not created if its entry is on disk or queued for the
-/// writer ([`Store::on_disk`]); `make` then sees the creation fail, and says
+/// writer ([`entry_bytes`]), unless the prewarm wants it
+/// (`super::prewarm`); `make` then sees the creation fail, and says
 /// nothing of it ([`passed_over`]). For a pipeline made at the menu for
 /// its blob alone (`super::make`): at a start after the first, every one.
 pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, bool) {
@@ -414,6 +415,20 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
 /// another way.
 pub(crate) fn passed_over() -> bool {
     WARMING.get().1
+}
+
+/// The length of the entry named `name`, if it is queued for the writer
+/// (counted with its header) or on disk at more than its header's length
+/// (a damaged one is found when it is read).
+fn entry_bytes(store: &Store, name: &str) -> Option<u64> {
+    if let Some(blob) = store.pending.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+        return Some((blob.len() + HEADER) as u64);
+    }
+    let dir = store.entries.as_ref()?;
+    if super::prewarm::on() {
+        super::prewarm::use_dir(dir);
+    }
+    std::fs::metadata(path_of(dir, name)).ok().filter(|m| m.is_file()).map(|m| m.len()).filter(|&len| len > HEADER as u64)
 }
 
 /// What [`read`] found for a pipeline.
@@ -547,11 +562,20 @@ fn pipeline_in<T>(
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<T>,
     cached_blob: impl FnOnce(&T) -> windows::core::Result<Arc<[u8]>>,
 ) -> windows::core::Result<T> {
-    if WARMING.get().0 && kind != "compute" && store.is_some_and(|store| store.on_disk(name)) {
-        WARMING.set((true, true));
-        PASSED_OVER.fetch_add(1, Relaxed);
-        super::pipelog::note(|p| p.source = super::pipelog::Source::PassedOver);
-        return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+    // With the prewarm on (`super::prewarm`), one whose blob is wanted is
+    // created from it, and released by the caller.
+    let mut prewarm = false;
+    if WARMING.get().0
+        && kind != "compute"
+        && let Some(bytes) = store.and_then(|store| entry_bytes(store, name))
+    {
+        prewarm = super::prewarm::wanted(name, bytes);
+        if !prewarm {
+            WARMING.set((true, true));
+            PASSED_OVER.fetch_add(1, Relaxed);
+            super::pipelog::note(|p| p.source = super::pipelog::Source::PassedOver);
+            return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+        }
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     use super::pipelog::{Source, Why};
@@ -578,6 +602,9 @@ fn pipeline_in<T>(
             });
             match made {
                 Ok(pso) => {
+                    if prewarm {
+                        super::prewarm::done(name, created.elapsed());
+                    }
                     COUNTS.with_blob[kind].add(created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
