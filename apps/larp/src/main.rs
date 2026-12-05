@@ -14,6 +14,7 @@ mod host_name;
 mod hud_virtual;
 mod inspect;
 mod jobpool;
+mod memdiag;
 mod mips;
 mod mods;
 mod native_1440p;

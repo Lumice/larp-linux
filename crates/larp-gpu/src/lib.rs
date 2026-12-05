@@ -26,6 +26,7 @@ mod barriers;
 mod byteviews;
 mod pix;
 mod made;
+pub mod memdiag;
 mod heaps;
 mod sparse;
 pub mod cardmem;

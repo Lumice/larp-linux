@@ -171,6 +171,18 @@ static SMALL_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
 type CopyList = (u64, Option<crate::allocators::Lease>, ID3D12GraphicsCommandList);
 static COPY_LISTS: Mutex<Vec<CopyList>> = Mutex::new(Vec::new());
 
+/// For `crate::memdiag`: objects held for a submission to finish
+/// ([`RETIRED`]), and the lists of our sends held the same way
+/// ([`SMALL_LISTS`], [`COPY_LISTS`]).
+pub(crate) fn held_counts() -> [u64; 3] {
+    let len = |n: usize| n as u64;
+    [
+        len(RETIRED.lock().unwrap_or_else(|e| e.into_inner()).len()),
+        len(SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner()).len()),
+        len(COPY_LISTS.lock().unwrap_or_else(|e| e.into_inner()).len()),
+    ]
+}
+
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
 fn keep_small(number: u64, (lease, list): Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
@@ -1952,10 +1964,18 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
+/// The host GPU once [`host`] made it.
+static HOST: OnceLock<Option<Host>> = OnceLock::new();
+
+/// The host GPU if it was made already: never makes it (`crate::memdiag`
+/// runs from a thread of its own, from the start).
+pub(crate) fn host_if_made() -> Option<&'static Host> {
+    HOST.get().and_then(Option::as_ref)
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
-    static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
         Err(e) => {

@@ -37,6 +37,38 @@ const MIB: usize = 1 << 20;
 /// Standard memory the title has handed to the system.
 static TRANSFERRED: AtomicUsize = AtomicUsize::new(0);
 
+/// For the memory line (`larp` `memdiag`), what the title asked of this
+/// module: [`XMemAllocDefault`]'s blocks alive and their bytes (they come
+/// from the layer's own Rust heap, so the line takes them out of it);
+/// [`XMemVirtualAlloc`]'s calls that succeeded, the bytes they reserved and
+/// the bytes they committed (since the start: the title frees with the
+/// host's `VirtualFree`, which this module does not see); physical pages
+/// alive ([`XMemAllocatePhysicalPages`] less [`XMemFreePhysicalPages`]).
+static COUNTS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+const DEFAULT_BLOCKS: usize = 0;
+const DEFAULT_BYTES: usize = 1;
+const VIRTUAL_CALLS: usize = 2;
+const VIRTUAL_RESERVED: usize = 3;
+const VIRTUAL_COMMITTED: usize = 4;
+const PHYSICAL_PAGES: usize = 5;
+
+fn counted(at: usize, n: u64) {
+    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+}
+
+/// What the title asked of xmem (see [`COUNTS`]): default-allocator blocks
+/// alive and bytes, virtual allocations made, bytes reserved, bytes
+/// committed (since the start), physical pages alive (64 KiB each).
+pub fn memory_counts() -> [u64; 6] {
+    std::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
+}
+
+/// The title's reservations that take physical pages (start, length): the
+/// memory line's walk leaves them out.
+pub fn placeholder_reservations() -> Vec<(usize, usize)> {
+    physical().reservations.iter().map(|(&at, &len)| (at, len)).collect()
+}
+
 // Console additions to the host's flags.
 /// 2 MiB pages; the host reads this bit as large pages, which need a
 /// privilege.
@@ -253,6 +285,13 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     if !at.is_null() {
         larp_gpu::regions::reserved(at as usize, size, asked_kind, flags, asked_protect, !base.is_null());
+        counted(VIRTUAL_CALLS, 1);
+        if kind & MEM_RESERVE != 0 {
+            counted(VIRTUAL_RESERVED, size as u64);
+        }
+        if kind & MEM_COMMIT != 0 {
+            counted(VIRTUAL_COMMITTED, size as u64);
+        }
     }
     if on_demand && !at.is_null() {
         larp_gpu::wcdemand::reserved(at as usize, size, protect);
@@ -444,6 +483,8 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     if block.is_null() {
         return block.cast();
     }
+    counted(DEFAULT_BLOCKS, 1);
+    counted(DEFAULT_BYTES, layout.size() as u64);
     // SAFETY: the block holds the alignment (at least the header) and then
     // `size` bytes.
     unsafe {
@@ -469,6 +510,8 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         }
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+        COUNTS[DEFAULT_BLOCKS].fetch_sub(1, Ordering::Relaxed);
+        COUNTS[DEFAULT_BYTES].fetch_sub(size as u64, Ordering::Relaxed);
         dealloc(
             user.sub(align),
             Layout::from_size_align_unchecked(size, align),
@@ -828,6 +871,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let mut physical = physical();
     let first = physical.next_page;
     physical.next_page += n * FRAMES;
+    counted(PHYSICAL_PAGES, n as u64);
     for index in 0..n {
         let number = first + index * FRAMES;
         physical.pages.insert(number, Page { section: section.clone(), place: None });
@@ -850,7 +894,9 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     let mut physical = physical();
     for i in 0..n {
         // SAFETY: the title passes `n` page numbers.
-        physical.pages.remove(&unsafe { *pages.add(i) });
+        if physical.pages.remove(&unsafe { *pages.add(i) }).is_some() {
+            COUNTS[PHYSICAL_PAGES].fetch_sub(1, Ordering::Relaxed);
+        }
     }
     1
 }

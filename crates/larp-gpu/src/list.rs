@@ -293,6 +293,15 @@ const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 /// recording. At most [`IDLE_MOST`]'s count of them.
 static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
 
+/// For `crate::memdiag`: host lists kept idle and the upload bytes they
+/// keep, and draw states kept spare.
+pub(crate) fn kept_counts() -> [u64; 3] {
+    let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    let (lists, bytes) = (idle.0.len() as u64, idle.1);
+    drop(idle);
+    [lists, bytes, SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).len() as u64]
+}
+
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
 fn spare_state() -> crate::draw::State {
     SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default()

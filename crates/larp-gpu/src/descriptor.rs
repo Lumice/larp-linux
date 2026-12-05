@@ -930,6 +930,14 @@ fn words_for(view: View) -> [u32; 2] {
     VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(view)
 }
 
+/// For `crate::memdiag` (no walk of the table, so cheap at any size): the
+/// distinct views kept ([`Views`]), those of them free for reuse, the
+/// index's entries, and the resources named.
+pub(crate) fn views_counts() -> [u64; 4] {
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    [views.list.len() as u64, views.free.len() as u64, views.index.len() as u64, views.by_resource.len() as u64]
+}
+
 /// For the memory line: the distinct views kept ([`Views`]), those of them
 /// free for reuse, and the bytes the table and its index hold for them (an
 /// estimate: an entry of the table, and one of the index with its share of

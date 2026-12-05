@@ -2059,13 +2059,115 @@ pub unsafe fn plain_layout(block: usize) -> usize {
             element: if shift != 0 { (2 * bits) & 0x1FFF_FFFE } else { bits >> 3 },
         }
     };
+    LAYOUTS_MADE.fetch_add(1, Ordering::Relaxed);
     Box::leak(Box::new(layout)) as *mut PlainLayout as usize
 }
 
+/// Layout objects [`plain_layout`] made, each kept for the process's life
+/// (for `crate::memdiag`).
+static LAYOUTS_MADE: AtomicU64 = AtomicU64::new(0);
+
 /// The plain images given to the views, kept for the process's life (as
 /// the title keeps the address it put in a view; a fill after the title's
-/// teardown cleared a view adds one).
+/// teardown cleared a view adds one). With [`view_images_reuse`], only the
+/// images a view outgrew (see [`VIEW_SLOTS`]).
 static VIEW_IMAGES: Mutex<Vec<Box<[u8]>>> = Mutex::new(Vec::new());
+
+/// Opt-in (`LARP_VIEW_IMAGES_REUSE=1`): one plain image per view index,
+/// written again in place by the view's next fill, in place of a new image
+/// each fill. Without it every fill after the title's teardown cleared a
+/// view adds an image to [`VIEW_IMAGES`] that is never freed.
+///
+/// Why this is safe though the title may still hold an image's address: no
+/// image is ever freed. A view's fill runs only once the title has cleared
+/// the view's address (+8 is 0), and with the slot's lock held from that
+/// check to the view's last write, so fills of one view never write its
+/// image at once. A title reader that took the old address before the
+/// clear reads the same memory, written over with the next fill's texels
+/// (bytes may be mixed while that runs; no memory is ever invalid). The
+/// image is written again only when it is at least as long as the new
+/// level's; else a new one is made and the old one moves to
+/// [`VIEW_IMAGES`], kept for the process's life as before. So an image is
+/// never shorter than any layout it was ever given with, and any reader's
+/// old layout stays inside it. That bounds the memory: per view, one image
+/// for each size larger than every size before it.
+fn view_images_reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| reuse_on(std::env::var("LARP_VIEW_IMAGES_REUSE").ok().as_deref()))
+}
+
+/// Whether `LARP_VIEW_IMAGES_REUSE` turns the reuse on: `1` only.
+fn reuse_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// A view's image for a level of `size` bytes, zeroed as a new one is
+/// ([`view_images_reuse`]): the slot's own when it is long enough, else a
+/// new one, the outgrown one kept in [`VIEW_IMAGES`] (never freed).
+fn slot_image(slot: &mut Option<Box<[u8]>>, size: usize) -> &mut [u8] {
+    match slot {
+        Some(plain) if plain.len() >= size => {
+            VIEW_FILLS[2].fetch_add(1, Ordering::Relaxed);
+            plain[..size].fill(0);
+        }
+        _ => {
+            if let Some(outgrown) = slot.replace(vec![0u8; size].into_boxed_slice()) {
+                VIEW_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(outgrown);
+            }
+        }
+    }
+    &mut slot.as_mut().expect("set above")[..size]
+}
+
+/// With [`view_images_reuse`]: each view's image, by view index.
+static VIEW_SLOTS: [Mutex<Option<Box<[u8]>>>; 8] = [const { Mutex::new(None) }; 8];
+
+/// View fills that made or wrote an image: all, those of a view that had
+/// had one before (refills), and those written in place (reuse).
+static VIEW_FILLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Views that have had an image (a bit each), for the refill count.
+static VIEW_FILLED: AtomicU64 = AtomicU64::new(0);
+
+/// What this module keeps, for `crate::memdiag`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Kept {
+    /// [`VIEW_IMAGES`]: images and bytes.
+    pub view_images: [u64; 2],
+    /// [`VIEW_SLOTS`]: images and bytes (0 without the reuse).
+    pub view_slots: [u64; 2],
+    /// [`VIEW_FILLS`].
+    pub fills: [u64; 3],
+    /// Layout objects made ([`LAYOUTS_MADE`]) and their bytes.
+    pub layouts: [u64; 2],
+    /// The colour ramp's images, and bytes.
+    pub ramp: [u64; 2],
+    /// The rows' memory starts, and bytes.
+    pub rows: [u64; 2],
+    pub reuse: bool,
+}
+
+pub(crate) fn kept() -> Kept {
+    let images = |v: &mut dyn Iterator<Item = usize>| v.fold([0u64; 2], |a, n| [a[0] + 1, a[1] + n as u64]);
+    let view_images = images(&mut VIEW_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|b| b.len()));
+    let view_slots = images(
+        &mut VIEW_SLOTS
+            .iter()
+            .filter_map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|b| b.len())),
+    );
+    let ramp = images(&mut RAMP_IMAGES.read().unwrap_or_else(|e| e.into_inner()).values().map(|b| b.len()));
+    let rows = images(&mut ROWS_MEMORY.read().unwrap_or_else(|e| e.into_inner()).values().map(|b| b.len()));
+    let layouts = LAYOUTS_MADE.load(Ordering::Relaxed);
+    Kept {
+        view_images,
+        view_slots,
+        fills: std::array::from_fn(|i| VIEW_FILLS[i].load(Ordering::Relaxed)),
+        layouts: [layouts, layouts * size_of::<PlainLayout>() as u64],
+        ramp,
+        rows,
+        reuse: view_images_reuse(),
+    }
+}
 
 /// The fill of view `index` (`larp_game::mips::Mips::fills`), the
 /// title's lines: once (the view's address 0 until then), the texture
@@ -2083,6 +2185,12 @@ fn fill(index: usize) {
     // SAFETY: the title's view, globals, getters and texture.
     unsafe {
         if get::<u64>(view + 8) != 0 {
+            return;
+        }
+        // With the reuse: the view's image, held to the view's last write,
+        // and the check again under it ([`view_images_reuse`]).
+        let mut slot = view_images_reuse().then(|| VIEW_SLOTS[index].lock().unwrap_or_else(|e| e.into_inner()));
+        if slot.is_some() && get::<u64>(view + 8) != 0 {
             return;
         }
         let (texture, swizzle_of) = match f.texture {
@@ -2124,7 +2232,12 @@ fn fill(index: usize) {
         let title_layout = get::<usize>(t.g(t.m.globals.view_layouts) + 8 * (entry + 10 * swizzled));
         let size = u64::from(high) << 32 | u64::from(width);
         let (layout, texels) = match loaded_handle(texture) {
-            Some(handle) => loaded_view(texture, handle, title_layout, function),
+            Some(handle) => {
+                let refill = VIEW_FILLED.fetch_or(1 << index, Ordering::Relaxed) & 1 << index != 0;
+                VIEW_FILLS[0].fetch_add(1, Ordering::Relaxed);
+                VIEW_FILLS[1].fetch_add(u64::from(refill), Ordering::Relaxed);
+                loaded_view(texture, handle, title_layout, function, slot.as_deref_mut())
+            }
             None => (title_layout, t.call2(t.m.calls.cpu_address_of, get(texture + 0x18), get(texture + 0x20))),
         };
         put::<usize>(view + 24, layout);
@@ -2138,9 +2251,18 @@ fn fill(index: usize) {
 /// layer's layout of the texture's own description at that level, and the
 /// level's plain image laid out by it.
 ///
+/// With the reuse, `slot` is the view's image, written in place when it is
+/// long enough ([`view_images_reuse`]).
+///
 /// # Safety
 /// The title's texture and its layout object (or 0).
-unsafe fn loaded_view(texture: usize, handle: u64, title_layout: usize, function: u64) -> (usize, u64) {
+unsafe fn loaded_view(
+    texture: usize,
+    handle: u64,
+    title_layout: usize,
+    function: u64,
+    slot: Option<&mut Option<Box<[u8]>>>,
+) -> (usize, u64) {
     // SAFETY: by the caller.
     unsafe {
         let level = if title_layout != 0 {
@@ -2173,11 +2295,17 @@ unsafe fn loaded_view(texture: usize, handle: u64, title_layout: usize, function
         let Some(image) = layer::level_image(handle, level) else {
             unreached(function, "a CPU sampler view's texture has no plain image (the layer's premise line says why)");
         };
-        let mut plain = vec![0u8; l.size as usize].into_boxed_slice();
-        lay_out(&image, l.measures(), plain.as_mut_ptr(), plain.len(), "a CPU sampler view");
-        let texels = plain.as_ptr() as u64;
-        VIEW_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(plain);
-        (layout, texels)
+        let size = l.size as usize;
+        let Some(slot) = slot else {
+            let mut plain = vec![0u8; size].into_boxed_slice();
+            lay_out(&image, l.measures(), plain.as_mut_ptr(), plain.len(), "a CPU sampler view");
+            let texels = plain.as_ptr() as u64;
+            VIEW_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(plain);
+            return (layout, texels);
+        };
+        let plain = slot_image(slot, size);
+        lay_out(&image, l.measures(), plain.as_mut_ptr(), size, "a CPU sampler view");
+        (layout, plain.as_ptr() as u64)
     }
 }
 
@@ -2684,6 +2812,9 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         ));
     }
     let _ = AT.set(At { m, base });
+    if view_images_reuse() {
+        tracing::info!("mips: CPU sampler view images reused per view (LARP_VIEW_IMAGES_REUSE=1)");
+    }
     for (name, site, hook) in sites {
         // SAFETY: a direct call of this exact image, compared above; the
         // hook has the called function's signature; no title code runs yet.
@@ -2752,5 +2883,60 @@ mod row_tests {
         let recovered = rows_memory(handle, 32);
         layer::field_names(handle, false);
         assert_eq!(&*recovered, bytes.as_slice());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_images_reuse_is_opt_in() {
+        assert!(!reuse_on(None));
+        assert!(!reuse_on(Some("")));
+        assert!(!reuse_on(Some("0")));
+        assert!(!reuse_on(Some("yes")));
+        assert!(reuse_on(Some("1")));
+        assert!(reuse_on(Some(" 1 ")));
+    }
+
+    /// One image per view, written in place while long enough; an
+    /// outgrown one is kept, never freed; a shorter level is zeroed past
+    /// nothing it does not own.
+    #[test]
+    fn slot_image_reuses_and_keeps_outgrown() {
+        let mut slot = None;
+        let images = |_: ()| VIEW_IMAGES.lock().unwrap().len();
+        let first = slot_image(&mut slot, 4096);
+        first.fill(7);
+        let first_at = first.as_ptr() as usize;
+        let kept_before = images(());
+        // A shorter level: the same memory, its bytes zeroed, the rest left.
+        let second = slot_image(&mut slot, 1024);
+        assert_eq!(second.as_ptr() as usize, first_at);
+        assert_eq!(second.len(), 1024);
+        assert!(second.iter().all(|&b| b == 0));
+        assert_eq!(slot.as_ref().unwrap().len(), 4096);
+        assert_eq!(slot.as_ref().unwrap()[1024], 7);
+        assert_eq!(images(()), kept_before);
+        // A longer one: a new image, the old one kept (its address still
+        // valid for a reader that took it).
+        let third_at = slot_image(&mut slot, 8192).as_ptr() as usize;
+        assert_ne!(third_at, first_at);
+        let mut kept_images = VIEW_IMAGES.lock().unwrap();
+        assert_eq!(kept_images.len(), kept_before + 1);
+        let outgrown = kept_images.iter().position(|b| b.as_ptr() as usize == first_at).expect("the outgrown image kept");
+        assert_eq!(kept_images[outgrown].len(), 4096);
+        kept_images.remove(outgrown);
+    }
+
+    #[test]
+    fn kept_counts_the_view_images() {
+        let before = kept();
+        VIEW_IMAGES.lock().unwrap().push(vec![0u8; 4096].into_boxed_slice());
+        let after = kept();
+        assert_eq!(after.view_images[0], before.view_images[0] + 1);
+        assert_eq!(after.view_images[1], before.view_images[1] + 4096);
+        VIEW_IMAGES.lock().unwrap().pop();
     }
 }
