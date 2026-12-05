@@ -1182,6 +1182,41 @@ impl AudioMixUnlock {
     }
 }
 
+/// The frame task graph's pool of parallel-for batch contexts
+/// (`apps/larp` `jobpool.rs`): a lock-free free list of `count` elements of
+/// 0x9660 bytes made once at boot by `sub_145ADA140` (from
+/// `sub_145AD79E0`), its pointer in the global at 0x1499AAD38. A batch
+/// (`sub_1408F65B0`) takes one, spawns its jobs (`sub_1408F68C0`, up to 8
+/// of 16 items on the graph's queue) and the last job to finish
+/// (`sub_140C204C0` / `sub_144ECAC90`, refcount at +0x964C) gives it back.
+/// An empty list (head index 0x1FFFE) is an `int3` at title+0x8F67E7.
+#[derive(Debug, Clone, Copy)]
+pub struct JobPool {
+    /// The pool's maker's call of the pool-size lookup
+    /// (`sub_1450CEF40(table, buckets, hash, default) -> count`, pure: a
+    /// walk of the title's pool-size config, `default` when the hash has
+    /// no entry or its value is -1), with `hash` and `default` set just
+    /// before it.
+    pub size_lookup: CallSite,
+    /// Offset in the image of the lookup itself (1,326 callers; its entry
+    /// is a short `jz`, so it is not detoured: the one call is retargeted).
+    pub lookup: usize,
+    /// The hash and default the maker passes (`mov r8d, 2B868553h`,
+    /// `mov r9d, 1`).
+    pub hash: u32,
+    pub default: u32,
+    /// Offset in the image of the pool's global (a pointer; null before
+    /// boot makes it and after shutdown frees it).
+    pub pool: usize,
+    /// In the pool: the element size (u32), the count (u32), the elements
+    /// in use (u32, `lock inc` on a take, `lock dec` on a give-back).
+    pub element_size_at: usize,
+    pub count_at: usize,
+    pub in_use_at: usize,
+    /// The element size the maker passes (`mov r8d, 9660h`).
+    pub element_size: u32,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1265,6 +1300,7 @@ pub struct Hooks {
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub first_person: Option<FirstPerson>,
+    pub job_pool: Option<JobPool>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1945,6 +1981,18 @@ const HOOKS: &[Hooks] = &[Hooks {
             CallSite { rva: 0x359_DF10, bytes: [0xE8, 0x1B, 0xB5, 0xC0, 0xFD] },
         ],
         range_at: 0xF50,
+    }),
+    job_pool: Some(JobPool {
+        // `call sub_1450CEF40` at title+0x5ADA160 in `sub_145ADA140`.
+        size_lookup: CallSite { rva: 0x5AD_A160, bytes: [0xE8, 0xDB, 0x4D, 0x5F, 0xFF] },
+        lookup: 0x50C_EF40,
+        hash: 0x2B86_8553,
+        default: 1,
+        pool: 0x99A_AD38,
+        element_size_at: 0x8,
+        count_at: 0xC,
+        in_use_at: 0x10,
+        element_size: 0x9660,
     }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
