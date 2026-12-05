@@ -14,4 +14,10 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+    // mingw-w64 keeps IID_IUnknown and the DirectX GUIDs in static archives
+    // (libuuid.a, libdxguid.a); MSVC's linker finds them by default.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        println!("cargo:rustc-link-lib=uuid");
+        println!("cargo:rustc-link-lib=dxguid");
+    }
 }
