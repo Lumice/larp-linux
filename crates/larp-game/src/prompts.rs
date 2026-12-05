@@ -295,6 +295,30 @@ fn cap() -> Contour {
     }
 }
 
+/// A sign label in words, for hosts whose fonts lack the sign: Wine's and
+/// Proton's fonts have no Enter or Backspace sign, and Tahoma no arrows.
+fn spelled_out(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "\u{21B5}" => "Enter",
+        "\u{232B}" => "Bksp",
+        "\u{2190}" => "Left",
+        "\u{2191}" => "Up",
+        "\u{2192}" => "Right",
+        "\u{2193}" => "Down",
+        _ => return None,
+    })
+}
+
+/// `key` when `glyphs` draw all of it, else its words ([`spelled_out`]) when
+/// those can be drawn, else `key` (which [`label`] then leaves undrawn).
+fn fitting<'a>(key: &'a str, glyphs: &HashMap<char, Glyph>) -> &'a str {
+    let drawn = |text: &str| text.chars().all(|character| glyphs.contains_key(&character));
+    if drawn(key) {
+        return key;
+    }
+    spelled_out(key).filter(|words| drawn(words)).unwrap_or(key)
+}
+
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
 /// in two rows of two keys for four. `None` when a character has no glyph.
 fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
@@ -506,16 +530,29 @@ pub(crate) fn key_caps(
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
-    for character in icons
+    let mut ask = |text: &str, glyphs: &mut HashMap<char, Glyph>| {
+        for character in text.chars() {
+            if asked.insert(character)
+                && let Some(found) = glyph(character)
+            {
+                glyphs.insert(character, found);
+            }
+        }
+    };
+    let labels: Vec<&str> = icons
         .iter()
         .filter_map(|&(number, _)| input_labels(controls(number)?))
         .flatten()
-        .flat_map(str::chars)
-    {
-        if asked.insert(character)
-            && let Some(found) = glyph(character)
+        .collect();
+    for label in &labels {
+        ask(label, &mut glyphs);
+    }
+    // The words for the signs the font lacks ([`fitting`]).
+    for label in &labels {
+        if !label.chars().all(|character| glyphs.contains_key(&character))
+            && let Some(words) = spelled_out(label)
         {
-            glyphs.insert(character, found);
+            ask(words, &mut glyphs);
         }
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
@@ -528,6 +565,7 @@ pub(crate) fn key_caps(
         let Some(keys) = controls(*number).and_then(input_labels) else {
             continue;
         };
+        let keys: Vec<&str> = keys.into_iter().map(|key| fitting(key, &glyphs)).collect();
         let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
         else {
             continue;
@@ -693,7 +731,9 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        Glyph, ICONS, Refusal, controls, fitting, icon_number, input_labels, key_caps, key_label, label,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -988,8 +1028,10 @@ mod tests {
 
     #[test]
     fn an_icon_whose_key_has_no_glyph_keeps_its_picture() {
+        // No arrows, and a letter missing from each arrow's words (Up, Down,
+        // Left, Right).
         let no_arrows = |character: char| {
-            if ('\u{2190}'..='\u{2193}').contains(&character) {
+            if ('\u{2190}'..='\u{2193}').contains(&character) || "pwfg".contains(character) {
                 None
             } else {
                 square(character)
@@ -1000,6 +1042,24 @@ mod tests {
 
         // Icons 4 to 11 are the direction pad's, on the arrow keys.
         redrawn_only(&redrawn, |id| !(4..=11).contains(&(id / 100)));
+    }
+
+    #[test]
+    fn an_icon_whose_sign_the_font_lacks_is_labelled_in_words() {
+        let no_signs = |character: char| {
+            if ('\u{2190}'..='\u{2193}').contains(&character)
+                || ['\u{21B5}', '\u{232B}'].contains(&character)
+            {
+                None
+            } else {
+                square(character)
+            }
+        };
+
+        let redrawn = key_caps(&icon_movie(&known_icons()), &no_signs).unwrap();
+
+        // Every known icon is drawn, the arrows, Enter and Backspace in words.
+        redrawn_only(&redrawn, |_| true);
     }
 
     #[test]
@@ -1126,6 +1186,19 @@ mod tests {
                 .iter()
                 .all(|contour| contour.start.y == contours[0].start.y)
         );
+    }
+
+    #[test]
+    fn a_sign_the_font_lacks_is_spelled_out() {
+        let letters = squares("BEUeknprst");
+        assert_eq!(fitting("\u{21B5}", &letters), "Enter");
+        assert_eq!(fitting("\u{232B}", &letters), "Bksp");
+        assert_eq!(fitting("\u{2191}", &letters), "Up");
+        assert_eq!(fitting("Shift", &squares("Shift")), "Shift");
+        // A sign the font has stays a sign.
+        assert_eq!(fitting("\u{21B5}", &squares("\u{21B5}")), "\u{21B5}");
+        // Neither drawable: the sign, which is then not drawn.
+        assert_eq!(fitting("\u{232B}", &squares("A")), "\u{232B}");
     }
 
     #[test]

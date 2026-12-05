@@ -270,7 +270,7 @@ fn contours(bytes: &[u8]) -> Option<Vec<Contour<EmPoint>>> {
 mod tests {
     use larp_core::pad::fallback_key;
 
-    use super::super::{ICONS, key_label};
+    use super::super::{ICONS, key_label, spelled_out};
     use larp_formats::gfx::{Contour, Edge};
 
     use super::{EM_PIXELS, Fonts, contours};
@@ -278,10 +278,16 @@ mod tests {
     #[test]
     fn the_host_font_outlines_every_label_character_within_its_advance() {
         let fonts = Fonts::open();
+        // A sign the host lacks is drawn in words (`fitting`): Wine's and
+        // Proton's fonts have no Enter or Backspace sign.
         let characters: Vec<char> = ICONS
             .iter()
             .flat_map(|(_, controls)| controls.iter())
             .filter_map(|&control| key_label(fallback_key(control)))
+            .map(|label| match spelled_out(label) {
+                Some(words) if label.chars().any(|sign| fonts.glyph(sign).is_none()) => words,
+                _ => label,
+            })
             .flat_map(str::chars)
             .collect();
 
