@@ -55,6 +55,8 @@ pub fn run(
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
     quiet_title_watchdog(image.base(), &prepared.original_hash);
+    // Stack dumps (stalls, `LARP_STACKS`) mark the title's frames and read its locks and watchdog.
+    larp_loader::stacks_know_title(&image, &prepared.original_hash);
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
@@ -222,7 +224,7 @@ pub fn run(
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
-    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::stacks_text);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.

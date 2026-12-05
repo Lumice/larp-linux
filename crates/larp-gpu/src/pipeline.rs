@@ -1035,10 +1035,9 @@ pub(crate) fn removal_note() -> String {
     blobs::removal_note()
 }
 
-/// `dump` prints every thread's stack (`larp_loader::dump_stacks`); the
-/// stall observer calls it once a run, at its second report of a stall
-/// (`crate::stall`).
-pub fn stacks_at_stall(dump: fn()) {
+/// `dump` writes every thread's stack (`larp_loader::stacks_text`); the
+/// stall observer prints it at 3 s and 25 s of a stall (`crate::stall`).
+pub fn stacks_at_stall(dump: fn() -> String) {
     crate::stall::stacks_with(dump);
 }
 

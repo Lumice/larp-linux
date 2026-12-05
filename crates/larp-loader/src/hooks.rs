@@ -46,3 +46,42 @@ pub fn watchdog_quit_flag(base: usize, hash: &blake3::Hash) -> Option<usize> {
     };
     (found == WATCHDOG_TRAP_BYTES).then_some(base + WATCHDOG_QUIT)
 }
+
+/// What a stack dump during a stall reads of the title (`crate::stacks`),
+/// for this build: places the title's own code keeps, read without
+/// taking anything (a stalled title holds what it holds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StallSpots {
+    /// The watchdog's heartbeat ([`HEARTBEAT`], an rva).
+    pub heartbeat: usize,
+    /// The count of sections the title marked as GPU work and has open
+    /// (a u32 the marking functions add to and take from; the watchdog's
+    /// second loop looks at their ages).
+    pub gpu_sections: usize,
+    /// One of the title's locks (a qword: `0xffffffff_00000000` free; else
+    /// the owner's title thread number in the high half and the count in
+    /// the low half; the owner's recursion at +16). The only busy thread
+    /// of the first watchdog kill (run play-20261205-154606) walked a free
+    /// list under this one.
+    pub lock: usize,
+    /// In the title's static TLS block: the thread's own number in the
+    /// title's thread numbering (what its locks store as the owner;
+    /// `u32::MAX` until the thread first takes one).
+    pub tls_thread_number: usize,
+    /// In the title's static TLS block: the thread's slot of the GPU
+    /// sections it has open (null: none open), a u32 count at +4 and the
+    /// times they opened from +8.
+    pub tls_gpu_slot: usize,
+}
+
+/// [`StallSpots`] of the image whose original BLAKE3 is `hash`; `None` for
+/// another build.
+pub(crate) fn stall_spots(hash: &blake3::Hash) -> Option<StallSpots> {
+    hash.to_hex().starts_with(BUILD_1_0_2_1).then_some(StallSpots {
+        heartbeat: HEARTBEAT,
+        gpu_sections: 0x71b6334,
+        lock: 0x76b8e70,
+        tls_thread_number: 5204,
+        tls_gpu_slot: 1032,
+    })
+}

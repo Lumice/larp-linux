@@ -573,11 +573,33 @@ pub(crate) struct Aligned16(pub(crate) CONTEXT);
 /// pushes no more than `MAX_FRAMES`, so it does not allocate when `frames`
 /// has that capacity (another thread may be suspended holding the heap).
 pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mut Vec<u64>) {
+    unwind_keeping(context, low, high, frames, (0, 0), &mut None);
+}
+
+/// [`unwind_into`], also keeping in `kept` the context (the registers as
+/// unwound to that frame) of the innermost frame whose address is in
+/// `range` (`start..end`): what the title's own frame held when a thread
+/// stopped inside the system. Writes `kept` in place, no allocation.
+pub(crate) fn unwind_keeping(
+    context: CONTEXT,
+    low: usize,
+    high: usize,
+    frames: &mut Vec<u64>,
+    range: (usize, usize),
+    kept: &mut Option<Aligned16>,
+) {
     // `RtlVirtualUnwind` writes the context with 16-byte aligned stores, and
     // windows-sys declares `CONTEXT` without that alignment: a by-value copy on
     // the stack can land 8 bytes off and fault (seen in a debug build).
     let mut aligned = Aligned16(context);
     let context = &mut aligned.0;
+    let keep = |context: &CONTEXT, kept: &mut Option<Aligned16>| {
+        let rip = context.Rip as usize;
+        if kept.is_none() && range.0 <= rip && rip < range.1 {
+            *kept = Some(Aligned16(*context));
+        }
+    };
+    keep(context, kept);
     frames.push(context.Rip);
     while frames.len() < MAX_FRAMES {
         // Stop where reading the stack would fault inside this handler.
@@ -629,6 +651,7 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
         if context.Rip == 0 {
             break;
         }
+        keep(context, kept);
         frames.push(context.Rip);
     }
 }
@@ -662,16 +685,52 @@ fn register(context: &CONTEXT, n: u8) -> u64 {
 /// left (walking live threads read reserved stack pages and faulted).
 /// Registers that point into the copied range are moved into the copy; a
 /// frame register that points elsewhere ends the walk.
+#[allow(dead_code)]
 pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mut Vec<u64>) {
+    unwind_copy_keeping(context, copy, len, frames, (0, 0), &mut None);
+}
+
+/// [`unwind_copy`], also keeping in `kept` the context (the registers as
+/// unwound to that frame, addresses in the copy moved back to the live
+/// stack's) of the innermost frame whose address is in `range`
+/// (`start..end`), as [`unwind_keeping`] does for a live walk. Writes
+/// `kept` in place, no allocation.
+pub(crate) fn unwind_copy_keeping(
+    context: CONTEXT,
+    copy: &[u8],
+    len: usize,
+    frames: &mut Vec<u64>,
+    range: (usize, usize),
+    kept: &mut Option<Aligned16>,
+) {
     let mut aligned = Aligned16(context);
     let context = &mut aligned.0;
-    frames.push(context.Rip);
     let (real_lo, buf_lo) = (context.Rsp as usize, copy.as_ptr() as usize);
     let (real_hi, buf_hi) = (real_lo + len, buf_lo + len);
     let moved = |x: u64| -> u64 {
         let x = x as usize;
         (if x >= real_lo && x < real_hi { x - real_lo + buf_lo } else { x }) as u64
     };
+    let keep = |context: &CONTEXT, kept: &mut Option<Aligned16>| {
+        let rip = context.Rip as usize;
+        if kept.is_none() && range.0 <= rip && rip < range.1 {
+            let back = |x: u64| -> u64 {
+                let x = x as usize;
+                (if x >= buf_lo && x < buf_hi { x - buf_lo + real_lo } else { x }) as u64
+            };
+            let mut live = *context;
+            for r in [
+                &mut live.Rax, &mut live.Rcx, &mut live.Rdx, &mut live.Rbx, &mut live.Rsp, &mut live.Rbp,
+                &mut live.Rsi, &mut live.Rdi, &mut live.R8, &mut live.R9, &mut live.R10, &mut live.R11,
+                &mut live.R12, &mut live.R13, &mut live.R14, &mut live.R15,
+            ] {
+                *r = back(*r);
+            }
+            *kept = Some(Aligned16(live));
+        }
+    };
+    keep(context, kept);
+    frames.push(context.Rip);
     let move_all = |c: &mut CONTEXT| {
         for r in [
             &mut c.Rbx, &mut c.Rbp, &mut c.Rsi, &mut c.Rdi, &mut c.R12, &mut c.R13, &mut c.R14,
@@ -745,6 +804,7 @@ pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mu
         if context.Rip == 0 {
             break;
         }
+        keep(context, kept);
         frames.push(context.Rip);
     }
 }

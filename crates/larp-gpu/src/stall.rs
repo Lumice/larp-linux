@@ -15,6 +15,16 @@
 //! and the journal's: held or free, and the thread that last took each).
 //! One run stopped for 4 min 30 s with nothing said; this says who waits for
 //! whom.
+//!
+//! Every thread's stack ([`stacks`], `larp_loader::stacks_text`) is printed
+//! at `LARP_STALL_DUMP_S` seconds without a frame (3 by default), at most
+//! once per `LARP_STALL_DUMP_GAP_S` (60), and again at
+//! `LARP_STALL_DUMP2_S` (25) of the same stall: the title's own watchdog
+//! ends a title that made no progress for 30 s, and two dumps of one stall
+//! tell a thread that moves from one that is stuck. At most
+//! `LARP_STALL_DUMP_MAX` (12) dumps a run; 0 for a time turns that dump
+//! off. Nothing of it runs while frames come: the watching thread only
+//! compares the frame count, as before.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -277,9 +287,12 @@ pub(crate) fn start() {
         let _ = std::thread::Builder::new().name("larp-stall".into()).spawn(|| {
             let mut frame = crate::frame::current();
             let mut since = std::time::Instant::now();
+            let began = std::time::Instant::now();
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
             let mut said = 0;
+            let plan = DumpPlan::from_env();
+            let mut dumps = Dumps::default();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 COARSE.store(now_ms(), Relaxed);
@@ -287,14 +300,25 @@ pub(crate) fn start() {
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);
+                    dumps.new_stall();
                     continue;
                 }
-                let s = since.elapsed().as_secs();
+                let stalled = since.elapsed();
+                let s = stalled.as_secs();
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
-                    if said == 2 {
-                        stacks("still no frame");
+                }
+                match dumps.due(&plan, stalled.as_secs_f64(), began.elapsed().as_secs_f64()) {
+                    Due::No => {}
+                    Due::Skipped(ago) => tracing::warn!(
+                        "stall: no frame begun for {s} s (frame {frame}); stacks not printed: the last were {ago:.0} s \
+                         ago (LARP_STALL_DUMP_GAP_S={})",
+                        plan.gap
+                    ),
+                    Due::Dump(n) => {
+                        let which = if n.second { "second dump of this stall" } else { "first dump of this stall" };
+                        stacks(&format!("no frame begun for {s} s (frame {frame}); {which}, {} of at most {} a run", n.made, plan.max));
                     }
                 }
             }
@@ -302,29 +326,153 @@ pub(crate) fn start() {
     });
 }
 
-/// What prints every thread's stack (`larp_loader::dump_stacks`,
+/// What writes every thread's stack (`larp_loader::stacks_text`,
 /// [`stacks_with`]).
-static STACKS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static STACKS: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
 
 /// Keeps `dump` for [`stacks`].
-pub(crate) fn stacks_with(dump: fn()) {
+pub(crate) fn stacks_with(dump: fn() -> String) {
     let _ = STACKS.set(dump);
 }
 
-/// Every thread's stack, once per run: where each thread waits during a
-/// stall (at a lock of ours, the title's, or in the system). At the second
-/// report of a stall, three times `LARP_STALL_S` without a frame: a
-/// title that has stopped for good says nothing else, and no debugger
-/// attaches from outside under Proton. `LARP_STACKS` (diagnostics
-/// builds) prints them at set times instead.
-fn stacks(why: &str) {
-    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(dump) = STACKS.get() else { return };
-    if DONE.swap(true, Relaxed) {
-        return;
+/// When the stacks are printed during a stall (seconds; 0: never).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct DumpPlan {
+    /// Without a frame for this long: the first dump of a stall.
+    first: f64,
+    /// And this long: the second.
+    second: f64,
+    /// First dumps at least this far apart (a second dump is not held).
+    gap: f64,
+    /// Dumps a run at most.
+    max: u32,
+}
+
+impl DumpPlan {
+    const DEFAULT: DumpPlan = DumpPlan { first: 3.0, second: 25.0, gap: 60.0, max: 12 };
+
+    fn parse(first: Option<&str>, second: Option<&str>, gap: Option<&str>, max: Option<&str>) -> DumpPlan {
+        let secs = |v: Option<&str>, or: f64| {
+            v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(or)
+        };
+        let d = DumpPlan::DEFAULT;
+        DumpPlan {
+            first: secs(first, d.first),
+            second: secs(second, d.second),
+            gap: secs(gap, d.gap),
+            max: max.and_then(|v| v.trim().parse().ok()).unwrap_or(d.max),
+        }
     }
-    tracing::warn!("stall: {why}; every thread's stack follows (said once)");
-    dump();
+
+    fn from_env() -> DumpPlan {
+        let var = |name| std::env::var(name).ok();
+        let plan = DumpPlan::parse(
+            var("LARP_STALL_DUMP_S").as_deref(),
+            var("LARP_STALL_DUMP2_S").as_deref(),
+            var("LARP_STALL_DUMP_GAP_S").as_deref(),
+            var("LARP_STALL_DUMP_MAX").as_deref(),
+        );
+        tracing::info!(
+            "stall: every thread's stack at {} s and {} s without a frame, first dumps {} s apart at least, {} a run \
+             at most (LARP_STALL_DUMP_S, LARP_STALL_DUMP2_S, LARP_STALL_DUMP_GAP_S, LARP_STALL_DUMP_MAX; 0 s: never)",
+            plan.first,
+            plan.second,
+            plan.gap,
+            plan.max
+        );
+        plan
+    }
+}
+
+/// What [`Dumps::due`] says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Due {
+    No,
+    /// The first dump of this stall is not made: the last first dump was
+    /// this many seconds ago (said once per stall).
+    Skipped(f64),
+    Dump(Made),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Made {
+    second: bool,
+    /// Dumps this run, this one counted.
+    made: u32,
+}
+
+/// The dumps of a run so far.
+#[derive(Default, Debug)]
+struct Dumps {
+    /// The first and the second time of the current stall are past
+    /// (made, skipped, or over the run's limit).
+    first_past: bool,
+    second_past: bool,
+    /// When the last first dump was made (seconds into the run).
+    last_first: Option<f64>,
+    made: u32,
+}
+
+impl Dumps {
+    /// A frame began: the next stall is a new one.
+    fn new_stall(&mut self) {
+        (self.first_past, self.second_past) = (false, false);
+    }
+
+    /// Which dump is due `stalled` seconds into a stall, `now` seconds
+    /// into the run. One at a time: past both times at once, the first
+    /// now and the second at the next look.
+    fn due(&mut self, plan: &DumpPlan, stalled: f64, now: f64) -> Due {
+        if !self.first_past && plan.first > 0.0 && stalled >= plan.first {
+            self.first_past = true;
+            if self.made >= plan.max {
+                return Due::No;
+            }
+            if let Some(last) = self.last_first
+                && now - last < plan.gap
+            {
+                return Due::Skipped(now - last);
+            }
+            self.last_first = Some(now);
+            self.made += 1;
+            return Due::Dump(Made { second: false, made: self.made });
+        }
+        if !self.second_past && plan.second > 0.0 && stalled >= plan.second {
+            (self.first_past, self.second_past) = (true, true);
+            if self.made >= plan.max {
+                return Due::No;
+            }
+            self.made += 1;
+            return Due::Dump(Made { second: true, made: self.made });
+        }
+        Due::No
+    }
+}
+
+/// Every thread's stack: where each thread waits during a stall (at a
+/// lock of ours, the title's, or in the system), whether it runs, and
+/// what the title's own locks and watchdog say (`larp_loader::stacks_text`):
+/// a title that has stopped for good says nothing else, and no debugger
+/// attaches from outside under Proton. To stderr and to `stalls.log`.
+/// `LARP_STACKS` (diagnostics builds) prints them at set times instead.
+fn stacks(why: &str) {
+    let Some(dump) = STACKS.get() else { return };
+    tracing::warn!("stall: {why}; every thread's stack follows");
+    let text = dump();
+    eprint!("{text}");
+    to_stalls_log(&format!("stall: {why}; every thread's stack follows\n{text}"));
+}
+
+/// Appends `text` to `stalls.log` in `LARP_DATA_DIR`, if set.
+fn to_stalls_log(text: &str) {
+    if let Some(dir) = std::env::var_os("LARP_DATA_DIR") {
+        use std::io::Write;
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
+        {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
 }
 
 /// The name a thread was given (`SetThreadDescription`), if any.
@@ -401,19 +549,84 @@ pub(crate) fn say(why: &str) {
     // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
     // if what stopped the title is the log itself (a writer that no
     // longer reads the output), the lines below never come out.
-    if let Some(dir) = std::env::var_os("LARP_DATA_DIR") {
-        use std::io::Write;
-        if let Ok(mut file) =
-            std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
-        {
-            let _ = writeln!(file, "{head}");
-            for line in lines.iter().chain(&queues) {
-                let _ = writeln!(file, "  {line}");
-            }
-        }
+    let mut text = format!("{head}\n");
+    for line in lines.iter().chain(&queues) {
+        text.push_str(&format!("  {line}\n"));
     }
+    to_stalls_log(&text);
     tracing::warn!("{head}");
     for line in lines.iter().chain(&queues) {
         tracing::warn!("  stall: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAN: DumpPlan = DumpPlan::DEFAULT;
+
+    #[test]
+    fn plan_parse() {
+        assert_eq!(DumpPlan::parse(None, None, None, None), PLAN);
+        assert_eq!(
+            DumpPlan::parse(Some(" 5"), Some("0"), Some("x"), Some("3")),
+            DumpPlan { first: 5.0, second: 0.0, gap: 60.0, max: 3 }
+        );
+        // A bad value keeps its default.
+        assert_eq!(DumpPlan::parse(Some("-1"), Some("inf"), None, Some("-2")), PLAN);
+    }
+
+    /// Every stall that reaches 3 s is dumped, and again at 25 s.
+    #[test]
+    fn first_and_second_dump_of_a_stall() {
+        let mut d = Dumps::default();
+        assert_eq!(d.due(&PLAN, 2.9, 100.0), Due::No);
+        assert_eq!(d.due(&PLAN, 3.0, 100.1), Due::Dump(Made { second: false, made: 1 }));
+        assert_eq!(d.due(&PLAN, 3.1, 100.2), Due::No);
+        assert_eq!(d.due(&PLAN, 24.9, 122.0), Due::No);
+        assert_eq!(d.due(&PLAN, 25.0, 122.1), Due::Dump(Made { second: true, made: 2 }));
+        assert_eq!(d.due(&PLAN, 29.0, 126.0), Due::No);
+    }
+
+    /// First dumps at most once per gap; the second of a stall regardless.
+    #[test]
+    fn gap_holds_first_dumps_only() {
+        let mut d = Dumps::default();
+        assert!(matches!(d.due(&PLAN, 3.0, 100.0), Due::Dump(_)));
+        d.new_stall();
+        // 30 s later, another stall: its first dump is skipped (said once).
+        assert_eq!(d.due(&PLAN, 3.0, 130.0), Due::Skipped(30.0));
+        assert_eq!(d.due(&PLAN, 4.0, 131.0), Due::No);
+        // But it reaches 25 s: dumped.
+        assert_eq!(d.due(&PLAN, 25.0, 152.0), Due::Dump(Made { second: true, made: 2 }));
+        d.new_stall();
+        // 60 s after the last first dump: dumped again.
+        assert_eq!(d.due(&PLAN, 3.0, 160.0), Due::Dump(Made { second: false, made: 3 }));
+    }
+
+    /// Past both times at once (the watching thread held up): the first
+    /// now, the second at the next look.
+    #[test]
+    fn both_times_past_at_once() {
+        let mut d = Dumps::default();
+        assert_eq!(d.due(&PLAN, 26.0, 10.0), Due::Dump(Made { second: false, made: 1 }));
+        assert_eq!(d.due(&PLAN, 26.1, 10.1), Due::Dump(Made { second: true, made: 2 }));
+    }
+
+    #[test]
+    fn run_limit_and_off() {
+        let plan = DumpPlan { max: 1, ..PLAN };
+        let mut d = Dumps::default();
+        assert!(matches!(d.due(&plan, 3.0, 0.0), Due::Dump(_)));
+        assert_eq!(d.due(&plan, 25.0, 22.0), Due::No);
+        let off = DumpPlan { first: 0.0, second: 0.0, ..PLAN };
+        let mut d = Dumps::default();
+        assert_eq!(d.due(&off, 100.0, 100.0), Due::No);
+        // Only the second.
+        let late = DumpPlan { first: 0.0, ..PLAN };
+        let mut d = Dumps::default();
+        assert_eq!(d.due(&late, 3.0, 3.0), Due::No);
+        assert_eq!(d.due(&late, 25.0, 25.0), Due::Dump(Made { second: true, made: 1 }));
     }
 }
