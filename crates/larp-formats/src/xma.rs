@@ -1363,8 +1363,48 @@ fn window_overlap(block: &mut [f32], window: &[f32]) {
     }
 }
 
+/// Whether output samples go to 16 bits by [`to_i16_exact`] (`LARP_XMA_TABLES`,
+/// on unless `0`), in place of [`to_i16_rounded`]: the same samples without
+/// a call into the C library per sample (the MinGW `roundf`, which calls
+/// `ceilf`: about 8% of the decode thread in one run's profile). The
+/// transform's rotations and the quantisation steps are tables already
+/// ([`Rotations`], [`quant_table`]); `0` keeps the conversion as it was.
+fn exact_samples() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_XMA_TABLES").map_or(true, |v| v.trim() != "0"))
+}
+
+#[inline]
 fn to_i16(v: f32) -> i16 {
+    if exact_samples() { to_i16_exact(v) } else { to_i16_rounded(v) }
+}
+
+fn to_i16_rounded(v: f32) -> i16 {
     (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+/// [`to_i16_rounded`] by integer arithmetic, the same sample for every
+/// `f32` (an exhaustive test). On windows-gnu `f32::round` is MinGW's
+/// `roundf`: the ceiling of the magnitude, one less where the ceiling lies
+/// more than a half above it as an `f32` subtraction gives it (so 0.49999997,
+/// whose distance 0.50000003 rounds to 0.5, goes up to 1); elsewhere a half
+/// or more goes away from zero. The cut toward zero saturates (NaN is 0);
+/// from 2^24 up the sample is whole, and where the cut saturates the clamp
+/// decides alone.
+#[inline]
+fn to_i16_exact(v: f32) -> i16 {
+    let x = v * 32768.0;
+    let magnitude = x.abs();
+    let whole = magnitude as i64;
+    #[cfg(all(windows, target_env = "gnu"))]
+    let rounded = {
+        let ceiling = if (whole as f32) < magnitude { whole.saturating_add(1) } else { whole };
+        if ceiling as f32 - magnitude > 0.5 { ceiling - 1 } else { ceiling }
+    };
+    #[cfg(not(all(windows, target_env = "gnu")))]
+    let rounded = if magnitude - whole as f32 >= 0.5 { whole.saturating_add(1) } else { whole };
+    let signed = if x < 0.0 { -rounded } else { rounded };
+    signed.clamp(-32768, 32767) as i16
 }
 
 #[cfg(test)]
@@ -1547,6 +1587,49 @@ mod tests {
     /// The tables change nothing: every subframe size (and sizes the decoder
     /// never uses, which build their tables on the spot) gives the bits the
     /// untabled transform gives.
+    /// Every `f32` (all 2^32 patterns, on a few threads) goes to the same
+    /// 16-bit sample both ways.
+    #[test]
+    fn exact_samples_match_the_rounded_ones() {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 4)) as u64;
+        let per = (1u64 << 32).div_ceil(threads);
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                scope.spawn(move || {
+                    for bits in t * per..((t + 1) * per).min(1 << 32) {
+                        let v = f32::from_bits(bits as u32);
+                        let (a, b) = (to_i16_exact(v), to_i16_rounded(v));
+                        assert_eq!(a, b, "{v:e} ({bits:#010x})");
+                    }
+                });
+            }
+        });
+        for v in [0.5f32, -0.5, 0.49999997 / 32768.0, -0.49999997 / 32768.0, 1.5 / 32768.0, -1.5 / 32768.0, 32767.5 / 32768.0, -32768.5 / 32768.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(to_i16_exact(v), to_i16_rounded(v), "{v:e}");
+        }
+    }
+
+    /// The two conversions on a second of decoded-looking stereo samples.
+    /// `build-fast.sh test-lib larp-formats sample_conversion_throughput -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn sample_conversion_throughput() {
+        let samples: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.013).sin() * 0.7 + (i as f32 * 0.41).sin() * 0.05).collect();
+        let time = |f: fn(f32) -> i16| {
+            let start = std::time::Instant::now();
+            let mut sum = 0i64;
+            for _ in 0..50 {
+                for &s in std::hint::black_box(&samples) {
+                    sum += i64::from(f(s));
+                }
+            }
+            std::hint::black_box(sum);
+            start.elapsed().as_secs_f64() * 1e9 / (50.0 * samples.len() as f64)
+        };
+        let (rounded, exact) = (time(to_i16_rounded), time(to_i16_exact));
+        println!("to 16 bits: rounded {rounded:.2} ns, exact {exact:.2} ns a sample");
+    }
+
     #[test]
     fn tabled_imdct_gives_the_same_bits() {
         for n in [2usize, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048] {
