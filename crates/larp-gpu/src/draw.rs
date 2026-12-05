@@ -6147,6 +6147,58 @@ impl State {
         crate::hudless::before_target_draw(list, target as This, p, triangle);
     }
 
+    /// With our 1440p output (`LARP_NATIVE_1440P=1`, the app's
+    /// `native_1440p`): the frontend's last triangle is drawn in output
+    /// pixels, but some screens project it against the legacy 3840x2160
+    /// canvas; for that draw the viewport is the canvas, so that the
+    /// projection lands on the 2560x1440 target. The scissor and target stay
+    /// 1440p. After VIctory-NVIDIA (trustno1-coder/VIctory-NVIDIA @ cec481f4)
+    /// and DexNom's fork (`State::native_frontend_viewport`, GPL-3.0-or-later).
+    fn native_1440p_viewport(&self) -> Option<D3D12_VIEWPORT> {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var("LARP_NATIVE_1440P").is_ok_and(|v| v.trim() == "1"))
+            || self.depth != 0
+        {
+            return None;
+        }
+        let [viewport] = self.viewports.as_slice() else {
+            return None;
+        };
+        if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, 2560.0, 1440.0) {
+            return None;
+        }
+        if !crate::pipeline::has_shaders(self.pipeline as This, &["0602c2384acbb3b2", "a78d088fa55aa495"]) {
+            return None;
+        }
+        let Some(&Root::Table(table)) = self.roots_ref(false).first() else {
+            return None;
+        };
+        let Some(View::Constant(address, 480)) = crate::descriptor::view(table.checked_add(64)?) else {
+            return None;
+        };
+        let mut matrix = [0u8; 64];
+        if !crate::host::read_into(address.checked_add(64)? as *const u8, &mut matrix) {
+            return None;
+        }
+        #[rustfmt::skip]
+        let legacy_projection: [f32; 16] = [
+            2.0 / 3840.0, 0.0, 0.0, 0.0,
+            0.0, -2.0 / 2160.0, 0.0, 0.0,
+            0.0, 0.0, -1.0, 0.0,
+            -1.0, 1.0, 0.0, 1.0,
+        ];
+        let legacy = matrix
+            .chunks_exact(4)
+            .zip(legacy_projection)
+            .all(|(word, expected)| f32::from_le_bytes([word[0], word[1], word[2], word[3]]) == expected);
+        if !legacy {
+            return None;
+        }
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("output: a frontend draw against the legacy 4K canvas gets a 3840x2160 viewport on the 1440p target"));
+        Some(D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: 3840.0, Height: 2160.0, MinDepth: viewport.MinDepth, MaxDepth: viewport.MaxDepth })
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -6191,7 +6243,12 @@ impl State {
             let recorded =
                 self.record_before(list, false, || format!("draw {count}x{instances} from {from} instance {first_instance}"));
             let hud = self.hud_viewport();
-            let frontend = hud.or_else(|| if count == 3 && instances == 1 { self.native_frontend_viewport() } else { None });
+            let frontend = hud.or_else(|| if count == 3 && instances == 1 && !rects {
+                // Upstream's (`LARP_RESOLUTION` ultrawide), else ours (`LARP_NATIVE_1440P`).
+                self.native_frontend_viewport().or_else(|| self.native_1440p_viewport())
+            } else {
+                None
+            });
             if let Some(viewport) = hud { self.set_hud_scissors(list, viewport); }
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);

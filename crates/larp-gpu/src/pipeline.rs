@@ -570,6 +570,16 @@ pub(crate) fn bound(this: This) {
     }
 }
 
+/// Whether a title pipeline's shaders include every one of `hashes`, without
+/// asking for its host pipeline.
+pub(crate) fn has_shaders(this: This, hashes: &[&str]) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    let p = pipeline(this);
+    hashes.iter().all(|h| p.shaders.iter().any(|s| s.hash == *h))
+}
+
 /// The host pipeline of a title pipeline; `None` if one of its shaders does
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
