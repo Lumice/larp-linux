@@ -1098,7 +1098,6 @@ fn dump_input(index: u32, context: ContextWords) {
 }
 
 /// The ms of `LARP_VOICE_LOG=<ms>`, shared with the Opus decoder's log.
-#[cfg(feature = "diagnostics")]
 pub(crate) fn voice_log_ms() -> Option<u128> {
     static MS: OnceLock<Option<u128>> = OnceLock::new();
     *MS.get_or_init(|| {
@@ -1113,7 +1112,6 @@ pub(crate) fn voice_log_ms() -> Option<u128> {
 /// samples per channel decoded into its ring and taken from it by the title
 /// since it was enabled. A voice heard while these stand still would hold a
 /// lip sync clip that follows its play position.
-#[cfg(feature = "diagnostics")]
 fn voice_log(xma: &Xma) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let Some(ms) = voice_log_ms() else {
@@ -1179,7 +1177,6 @@ fn wake_decoder() {
                     }
                     let mut busy = Vec::new();
                     loop {
-                        #[cfg(feature = "diagnostics")]
                         voice_log(&xma());
                         xma().pump(&mut busy);
                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
