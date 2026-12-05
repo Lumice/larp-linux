@@ -9,6 +9,7 @@ mod census;
 mod copyback;
 mod heap_events;
 mod hooks;
+mod hostmods;
 mod host_name;
 mod hud_virtual;
 mod inspect;
