@@ -429,6 +429,7 @@ enum Found {
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(store: &Store, name: &str) -> Found {
     if let Some(blob) = store.pending.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+        super::pipelog::note(|p| p.source = super::pipelog::Source::Loaded { from_memory: true });
         return Found::Blob(blob.clone());
     }
     let Some(dir) = &store.entries else { return Found::Absent };
@@ -549,17 +550,32 @@ fn pipeline_in<T>(
     if WARMING.get().0 && kind != "compute" && store.is_some_and(|store| store.on_disk(name)) {
         WARMING.set((true, true));
         PASSED_OVER.fetch_add(1, Relaxed);
+        super::pipelog::note(|p| p.source = super::pipelog::Source::PassedOver);
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
+    use super::pipelog::{Source, Why};
     let began = Instant::now();
-    let (found, replace) = match store.map_or(Found::Absent, |store| read(store, name)) {
+    // (`read` notes a blob found in the writer's queue.)
+    super::pipelog::note(|p| p.source = Source::None);
+    let found = store.map_or(Found::Absent, |store| read(store, name));
+    super::pipelog::note(|p| p.read_us += began.elapsed().as_micros() as u64);
+    let (found, replace) = match found {
         Found::Blob(blob) => {
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
                 create(Some(&blob))
             };
+            super::pipelog::note(|p| {
+                p.creations += 1;
+                p.load_us += created.elapsed().as_micros() as u64;
+                p.blob_bytes += blob.len() as u64;
+                p.source = match &made {
+                    Ok(_) => Source::Loaded { from_memory: matches!(p.source, Source::Loaded { from_memory: true }) },
+                    Err(e) => Source::Compiled(Why::Refused(e.code().0)),
+                };
+            });
             match made {
                 Ok(pso) => {
                     COUNTS.with_blob[kind].add(created.elapsed());
@@ -594,10 +610,12 @@ fn pipeline_in<T>(
             }
         }
         Found::Absent => {
+            super::pipelog::note(|p| p.source = Source::Compiled(Why::NoBlob));
             COUNTS.absent.fetch_add(1, Relaxed);
             ("no blob".to_owned(), false)
         }
         Found::Damaged => {
+            super::pipelog::note(|p| p.source = Source::Compiled(Why::Damaged));
             COUNTS.damaged.fetch_add(1, Relaxed);
             ("its blob damaged".to_owned(), true)
         }
@@ -605,8 +623,16 @@ fn pipeline_in<T>(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        create(None)
     };
+    super::pipelog::note(|p| {
+        p.creations += 1;
+        p.compile_us += created.elapsed().as_micros() as u64;
+        if pso.is_err() {
+            p.source = Source::Failed;
+        }
+    });
+    let pso = pso?;
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
     crate::host::trail(|| {

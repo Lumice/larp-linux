@@ -329,6 +329,7 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
     });
     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
     TRANSLATION_NS[usize::from(!made_here)].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+    pipelog::translation(made_here, ns);
     t.as_ref()
 }
 
@@ -961,6 +962,13 @@ pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod created;
 pub(crate) mod host;
 mod make;
+mod pipelog;
+
+/// The 5 s line of host pipelines made on title threads, next to the
+/// frame line (`LARP_PIPELINE_LOG`; nothing when off).
+pub(crate) fn title_makes_line() {
+    pipelog::line();
+}
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

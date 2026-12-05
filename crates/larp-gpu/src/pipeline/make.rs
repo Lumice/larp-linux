@@ -64,6 +64,9 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// Waits title threads began for it while it was not made, other than
+    /// the one making it (for `super::pipelog`).
+    waits: AtomicU64,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -87,6 +90,7 @@ impl Pending {
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
             base: None,
+            waits: AtomicU64::new(0),
         }
     }
 
@@ -106,6 +110,7 @@ impl Pending {
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
             base: Some(base.clone()),
+            waits: AtomicU64::new(0),
         }
     }
 
@@ -222,6 +227,32 @@ impl Pending {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
     }
 
+    /// Its kind, for `super::pipelog`.
+    fn kind(&self) -> &'static str {
+        if self.computes() {
+            "compute"
+        } else if self.shaders.iter().any(|s| s.stage == "mesh") {
+            "mesh"
+        } else {
+            "graphics"
+        }
+    }
+
+    /// Says a making of it after the start-up hold ([`make_here`], or a
+    /// worker's that a title thread waited for).
+    fn logged(&self, maker: super::pipelog::Maker, took: Duration, probe: super::pipelog::Probe) {
+        super::pipelog::made(super::pipelog::Made {
+            maker,
+            key: &self.key,
+            kind: self.kind(),
+            quad_variant: self.base.is_some(),
+            took,
+            probe,
+            waits: self.waits.load(Ordering::Relaxed),
+            title_threads_waiting: IN_WAIT.load(Ordering::Relaxed),
+            shaders: &self.shaders,
+        });
+    }
 
     /// Whether what a draw or dispatch with it would have written can be
     /// lost for good when it is dropped ([`wait_lasting`]): a dispatch's
@@ -689,9 +720,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     let here = claim(p);
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
-        make_here(p);
+        make_here(p, "wait_for");
     } else {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
+        p.waits.fetch_add(1, Ordering::Relaxed);
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -923,10 +955,21 @@ fn claim(p: &Pending) -> bool {
 /// and the last one made says the queue ran out as a worker would (in one run
 /// title threads made the last ones of world entry, and the "all
 /// made" line after it never came).
-fn make_here(p: &Pending) {
+///
+/// After the start-up hold, with `LARP_PIPELINE_LOG`, the making is said
+/// (`super::pipelog`), `how` naming the wait it was made in.
+fn make_here(p: &Pending, how: &'static str) {
+    let logged = super::pipelog::on() && !holding_input();
+    if logged {
+        super::pipelog::begin();
+    }
+    let began = Instant::now();
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     p.make();
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
+    if logged {
+        p.logged(super::pipelog::Maker::Title(how), began.elapsed(), super::pipelog::end());
+    }
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished();
 }
@@ -989,7 +1032,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
     }
     let started = Instant::now();
     if !p.computes() && claim(p) {
-        make_here(p);
+        make_here(p, "lasting");
     } else {
         bump(p);
         until_made(p, left);
@@ -1026,6 +1069,9 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// Waits until `p` is made or `left` has passed.
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    if p.made.get().is_none() {
+        p.waits.fetch_add(1, Ordering::Relaxed);
+    }
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
@@ -1359,7 +1405,7 @@ fn wait(p: &Pending, frame: u64) {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
         if !p.computes() && claim(p) {
-            make_here(p);
+            make_here(p, "budget");
         } else {
             until_made(p, left);
         }
@@ -1623,9 +1669,19 @@ fn workers() -> bool {
                             }
                         }
                         let began = Instant::now();
+                        let logged = super::pipelog::on();
+                        if logged {
+                            super::pipelog::begin();
+                        }
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         p.make();
                         BUSY.fetch_sub(1, Ordering::Relaxed);
+                        if logged {
+                            let probe = super::pipelog::end();
+                            if !holding_input() && p.waits.load(Ordering::Relaxed) != 0 {
+                                p.logged(super::pipelog::Maker::Worker, began.elapsed(), probe);
+                            }
+                        }
                         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                         WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
                         WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
