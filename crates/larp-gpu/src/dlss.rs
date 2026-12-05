@@ -207,7 +207,10 @@ pub fn status() -> String {
             said.push(larp_core::i18n::text(key).to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push(larp_core::i18n::text("status.dlss_answers").to_owned()),
+            DLSS => {
+                said.push(larp_core::i18n::text("status.dlss_answers").to_owned());
+                said.push(crate::dlssin::status());
+            }
             DITTO => said.push(match crate::fsr::version(crate::ffx::Library::Ditto) {
                 Some(v) => larp_core::i18n::format("status.ditto_version_answers", &[&v]),
                 None => larp_core::i18n::text("status.ditto_answers").to_owned(),
@@ -1183,6 +1186,89 @@ fn asked(now: Asked, pre_exposure: f32, frame_ms: f32) {
     );
 }
 
+/// Whether the DLSS dispatches' events are logged ([`events`];
+/// `LARP_DLSS_LOG`, on unless `0`, `off` or `false`).
+fn events_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_DLSS_LOG").map_or(true, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    })
+}
+
+/// What a DLSS dispatch says that its history depends on, logged as it
+/// happens (`LARP_DLSS_LOG`; in every build): each reset the title asks
+/// (the first 100, then one line every 10 seconds with the count since the
+/// last), a pre-exposure that is not finite or not above 0 (which is
+/// passed as 1), one that changed by more than 4 times since the last line
+/// of it (at most one line a second), and whether the dispatches have an
+/// exposure texture, when that changes. With these the log tells whether
+/// the history was reset at a load or a cut, and what the exposure did
+/// around a picture gone wrong.
+fn events(reset: bool, pre_exposure: f32, exposure_given: bool) {
+    struct Said {
+        resets: u64,
+        resets_since: u64,
+        reset_line: Option<std::time::Instant>,
+        pre_exposure: Option<f32>,
+        pre_line: Option<std::time::Instant>,
+        unsound: u64,
+        exposure_given: Option<bool>,
+    }
+    static SAID: Mutex<Said> = Mutex::new(Said {
+        resets: 0,
+        resets_since: 0,
+        reset_line: None,
+        pre_exposure: None,
+        pre_line: None,
+        unsound: 0,
+        exposure_given: None,
+    });
+    if !events_wanted() {
+        return;
+    }
+    let frame = crate::frame::current();
+    let mut s = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if s.exposure_given != Some(exposure_given) {
+        s.exposure_given = Some(exposure_given);
+        tracing::info!(frame, exposure_given, "DLSS: the dispatches' exposure texture (none: DLSS finds the exposure)");
+    }
+    if reset {
+        s.resets += 1;
+        s.resets_since += 1;
+        let quiet = s.reset_line.is_some_and(|t| t.elapsed().as_secs() < 10);
+        if s.resets <= 100 || !quiet {
+            tracing::info!(
+                frame,
+                pre_exposure,
+                resets = s.resets,
+                since_last_line = s.resets_since,
+                "DLSS: the title asks a reset of the history"
+            );
+            s.resets_since = 0;
+            s.reset_line = Some(std::time::Instant::now());
+        }
+    }
+    if !(pre_exposure.is_finite() && pre_exposure > 0.0) {
+        s.unsound += 1;
+        if s.unsound <= 20 || s.unsound.is_power_of_two() {
+            tracing::warn!(frame, pre_exposure, count = s.unsound, "DLSS: a pre-exposure not finite or not above 0, passed as 1");
+        }
+        return;
+    }
+    let changed = s.pre_exposure.is_none_or(|p| pre_exposure > p * 4.0 || pre_exposure < p / 4.0);
+    if changed && s.pre_line.is_none_or(|t| t.elapsed().as_millis() >= 1000) {
+        tracing::info!(
+            frame,
+            pre_exposure,
+            before = s.pre_exposure.unwrap_or(f32::NAN),
+            reset,
+            "DLSS: the pre-exposure changed by more than 4 times since its last line"
+        );
+        s.pre_exposure = Some(pre_exposure);
+        s.pre_line = Some(std::time::Instant::now());
+    }
+}
+
 fn header_type(desc: *const u8) -> u64 {
     // SAFETY: the title passes a description, its type first.
     unsafe { desc.cast::<u64>().read_unaligned() }
@@ -1599,6 +1685,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
+    events(reset, pre_exposure, !exposure.is_null());
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
@@ -1650,6 +1737,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 (None, slot.take())
             } else {
                 made_here = true;
+                // A new feature starts with no history: say why it is made.
+                let why = match slot.as_ref() {
+                    None => "the context has none yet",
+                    Some(f) if f.output != upscale => "the output size changed",
+                    Some(f) if render[0] > f.render[0] || render[1] > f.render[1] => "the render size grew",
+                    Some(_) => "the dispatch has no exposure texture and the feature was made with one",
+                };
+                if events_wanted() {
+                    tracing::info!(frame = crate::frame::current(), why, "DLSS: a new feature (no history) is made");
+                }
                 let made = {
                     let _held = lock();
                     make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure)
@@ -1671,6 +1768,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
+        // The colour as FidelityFX would take it (`crate::dlssin`).
+        let color = crate::dlssin::record(list, state, color, render);
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         let (result, reset) = {
             let _held = lock();
@@ -1698,7 +1797,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            // NGX takes a pre-exposure above 0 (FidelityFX asks the same).
+            let sound = pre_exposure.is_finite() && pre_exposure > 0.0;
+            map.set_f32(c"DLSS.Pre.Exposure", if sound { pre_exposure } else { 1.0 });
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.

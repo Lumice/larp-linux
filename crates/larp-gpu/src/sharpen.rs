@@ -182,8 +182,36 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
     }
 }
 
+/// The most the linear HDR mode may multiply a pixel's colour by
+/// (`LARP_NIS_HDR_GAIN`, default 4; 0 leaves NVIDIA's unbounded). NIS
+/// scales the colour by the square of the change of the root of its
+/// luminance, `(newY² + e) / (oldY² + e)`, with absolute thresholds tuned
+/// for 1.0 at 80 nits: a dark pixel at an edge (a leaf against the
+/// water) is made tens of times brighter in its own colour where the
+/// title's unexposed values lie far below that scale, a saturated glowing
+/// outline. 4 is a gain of 2 in the root, more than an ordinary edge's
+/// sharpening asks.
+fn hdr_gain() -> f32 {
+    static GAIN: OnceLock<f32> = OnceLock::new();
+    *GAIN.get_or_init(|| {
+        let gain = std::env::var("LARP_NIS_HDR_GAIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|g| g.is_finite() && *g >= 0.0)
+            .unwrap_or(4.0);
+        if gain > 0.0 {
+            tracing::info!(gain, "sharpening: NIS's linear HDR gain bounded (LARP_NIS_HDR_GAIN; 0 = NVIDIA's, unbounded)");
+        }
+        gain
+    })
+}
+
+/// NVIDIA's line of the linear HDR mode's gain (`NIS_Scaler.h`, NVSharpen).
+const HDR_CORR: &str = "const NVF corr = (newY * newY + kEps) / (oldY * oldY + kEps);";
+
 /// The shader's source: NIS's options ahead of its main file, its header
-/// in the place the main file includes it.
+/// in the place the main file includes it; in the linear HDR mode with its
+/// gain bounded ([`hdr_gain`]).
 fn source(hdr: bool) -> String {
     let options = format!(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {BLOCK}\n\
@@ -191,7 +219,14 @@ fn source(hdr: bool) -> String {
         u8::from(hdr),
         u8::from(!hdr)
     );
-    options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
+    let gain = hdr_gain();
+    let scaler = if hdr && gain > 0.0 {
+        let bounded = format!("const NVF corr = min((newY * newY + kEps) / (oldY * oldY + kEps), {gain:?}f);");
+        NIS_SCALER.replacen(HDR_CORR, &bounded, 1)
+    } else {
+        NIS_SCALER.to_owned()
+    };
+    options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", &scaler, 1)
 }
 
 /// What the pass records with: the heap of its views, the root signature,
@@ -501,4 +536,20 @@ pub(crate) fn report(frames: f64) {
         MADE.load(Relaxed),
         GIVEN_UP.get().map_or(String::new(), |why| format!("; given up: {why}")),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The line the gain's bound replaces is NVIDIA's, once (an update of
+    /// NIS that changes it would otherwise leave the gain unbounded).
+    #[test]
+    fn hdr_gain_line_is_nvidias() {
+        assert_eq!(NIS_SCALER.matches(HDR_CORR).count(), 1);
+        let hdr = source(true);
+        assert!(!hdr.contains(HDR_CORR));
+        assert!(hdr.contains("const NVF corr = min((newY * newY + kEps) / (oldY * oldY + kEps), 4.0f);"));
+        assert!(source(false).contains(HDR_CORR));
+    }
 }
