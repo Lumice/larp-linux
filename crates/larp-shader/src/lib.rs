@@ -95,4 +95,63 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EDGE_FLAGS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_WATER_FIX",
 ];
+
+/// `LARP_WATER_FIX=1`: the water mosaic fix (upstream larp 9a42871, Issue #24) on.
+/// Thread (0,0) of a compute group writes the constants of a group's shared-memory
+/// set-up even when its own pixel left early (`emit::lower`, `first_thread_init`), and an
+/// `s_cbranch_execz` whose skipped region holds a loop that never ends with an empty EXEC
+/// is kept (`ir::without_skips`). Unset or any other value: every translation is as
+/// before the fix, byte for byte. The switch is one of [`SWITCHES`], so translations
+/// kept on disk are told apart by it.
+pub fn water_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_WATER_FIX").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Offline A/B over a folder of title containers (`*.cdxil`), not run by default:
+    /// `LARP_CORPUS_DIR=<dir> LARP_CORPUS_OUT=<file> [LARP_WATER_FIX=1] <test exe> --ignored
+    /// corpus_translations`. Writes one line per container, sorted: its file stem, then the
+    /// BLAKE3 of its translation (the whole [`emit::HostShader`]: DXIL and bindings) or
+    /// `ERR <reason>`. Two runs' files differ in exactly the translations a switch changes.
+    #[test]
+    #[ignore = "reads a corpus named by LARP_CORPUS_DIR"]
+    fn corpus_translations() {
+        let dir = std::env::var_os("LARP_CORPUS_DIR").expect("LARP_CORPUS_DIR");
+        let out = std::env::var_os("LARP_CORPUS_OUT").expect("LARP_CORPUS_OUT");
+        let threads: usize = std::env::var("LARP_CORPUS_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("the corpus folder")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "cdxil"))
+            .collect();
+        files.sort();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let lines = std::sync::Mutex::new(Vec::with_capacity(files.len()));
+        std::thread::scope(|s| {
+            for _ in 0..threads.max(1) {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(path) = files.get(i) else { break };
+                        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let bytes = std::fs::read(path).expect("a corpus file");
+                        let line = match std::panic::catch_unwind(|| crate::emit::translate(&bytes)) {
+                            Ok(Ok(h)) => format!("{stem}\t{}", blake3::hash(format!("{h:?}").as_bytes()).to_hex()),
+                            Ok(Err(e)) => format!("{stem}\tERR {e}"),
+                            Err(_) => format!("{stem}\tERR panic"),
+                        };
+                        lines.lock().unwrap().push(line);
+                    }
+                });
+            }
+        });
+        let mut lines = lines.into_inner().unwrap();
+        lines.sort();
+        std::fs::write(&out, lines.join("\n") + "\n").expect("the output file");
+        eprintln!("{} containers, water fix {}", lines.len(), crate::water_fix());
+    }
+}

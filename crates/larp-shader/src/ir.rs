@@ -1009,6 +1009,12 @@ fn unfit(p: &Program) -> Vec<usize> {
 /// That leaves out most of the skips of the title's large lighting programs, whose bodies
 /// are then code every lane runs.
 pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
+    skips_left_out(p, deep, crate::water_fix())
+}
+
+/// [`without_skips`], keeping the skips of a region that would never end with an empty
+/// EXEC when `keep_stalls` ([`crate::water_fix`]).
+fn skips_left_out(p: &Program, deep: bool, keep_stalls: bool) -> Option<Program> {
     let n = p.blocks.len();
     let ends = |b: usize| {
         p.blocks[b].exit == Exit::End
@@ -1297,7 +1303,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         if !deep && join.preds.iter().any(|&q| q != b && !inside[q]) {
             return None;
         }
-        if stalls(b, target, first, &inside) {
+        if keep_stalls && stalls(b, target, first, &inside) {
             return None;
         }
         Some(inside)
@@ -2155,4 +2161,88 @@ fn add_regs(op: &Operand, lanes: u8, out: &mut Vec<Reg>) -> Result<(), ()> {
         Operand::Const(_) | Operand::Literal(_) | Operand::Attr { .. } => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GFX10 words: SOPP, VOPC (src0, vsrc1 = v0) and VOP1 (`v_mov_b32 v1, src0`).
+    fn sopp(op: u32, simm: i16) -> u32 {
+        0xBF80_0000 | op << 16 | u32::from(simm as u16)
+    }
+    const S_ENDPGM: u32 = 0x001;
+    const S_CBRANCH_VCCZ: u32 = 0x006;
+    const S_CBRANCH_EXECZ: u32 = 0x008;
+    /// `v_cmp_eq_u32 vcc, 0, v0`.
+    const V_CMP_EQ_U32_0_V0: u32 = 0x7C00_0000 | 0x0c2 << 17 | 128;
+    /// `v_mov_b32 v1, 0`.
+    const V_MOV_B32_V1_0: u32 = 0x7E00_0000 | 1 << 17 | 1 << 9 | 128;
+
+    fn program(words: &[u32]) -> Program {
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        build(&code, true, 2).expect("the test program builds")
+    }
+
+    /// A skip over a loop that, with EXEC empty, never ends: `v_cmp` writes an empty VCC
+    /// and `s_cbranch_vccz` goes back each time (what upstream's Issue #24 found in
+    /// `water_shading:CS_TransmissionVolumetrics_Tiled`).
+    fn skip_over_stall() -> Program {
+        program(&[
+            sopp(S_CBRANCH_EXECZ, 2), // 0x00: to 0x0c
+            V_CMP_EQ_U32_0_V0,        // 0x04: the loop
+            sopp(S_CBRANCH_VCCZ, -2), // 0x08: back to 0x04
+            V_MOV_B32_V1_0,           // 0x0c: the join
+            sopp(S_ENDPGM, 0),
+        ])
+    }
+
+    /// A skip over plain code.
+    fn skip_over_move() -> Program {
+        program(&[
+            sopp(S_CBRANCH_EXECZ, 1), // 0x00: to 0x08
+            V_MOV_B32_V1_0,           // 0x04
+            V_MOV_B32_V1_0,           // 0x08: the join
+            sopp(S_ENDPGM, 0),
+        ])
+    }
+
+    #[test]
+    fn test_programs_decode_as_meant() {
+        let p = skip_over_stall();
+        let names: Vec<&str> = p.blocks.iter().flat_map(|b| b.insts.iter().map(Inst::name)).collect();
+        assert_eq!(names, ["s_cbranch_execz", "v_cmp_eq_u32", "s_cbranch_vccz", "v_mov_b32", "s_endpgm"]);
+    }
+
+    #[test]
+    fn a_skip_over_a_stall_is_left_out_without_the_water_fix() {
+        let p = skip_over_stall();
+        for deep in [false, true] {
+            assert!(skips_left_out(&p, deep, false).is_some(), "deep {deep}");
+        }
+    }
+
+    #[test]
+    fn a_skip_over_a_stall_is_kept_with_the_water_fix() {
+        let p = skip_over_stall();
+        for deep in [false, true] {
+            assert!(skips_left_out(&p, deep, true).is_none(), "deep {deep}");
+        }
+    }
+
+    #[test]
+    fn a_skip_over_plain_code_is_left_out_either_way() {
+        let p = skip_over_move();
+        for (deep, keep) in [(false, false), (false, true), (true, false), (true, true)] {
+            let a = skips_left_out(&p, deep, keep);
+            assert!(a.is_some(), "deep {deep} keep {keep}");
+            assert_eq!(a, skips_left_out(&p, deep, false), "deep {deep}: the fix changes nothing here");
+        }
+    }
+
+    #[test]
+    fn the_water_fix_is_a_translation_switch() {
+        // Kept translations are keyed by it (`larp-gpu` `shader_cache::build`).
+        assert!(crate::SWITCHES.contains(&"LARP_WATER_FIX"));
+    }
 }

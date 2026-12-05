@@ -6960,7 +6960,10 @@ impl<'a> Lower<'a> {
             } else {
                 return Err("an LDS write of bytes or halves");
             };
-            if let Some((first, constants)) = self.first_thread_init(b, i, addr.as_ref(), data, &elements) {
+            // (`LARP_WATER_FIX=1` only: without it, as before the fix)
+            if let Some((first, constants)) =
+                crate::water_fix().then(|| self.first_thread_init(b, i, addr.as_ref(), data, &elements)).flatten()
+            {
                 let at = self.begin_guarded(Some(first));
                 for (bytes, x) in constants {
                     let (index, x) = (self.s.m.i32(bytes / 4), self.s.m.i32(x));
