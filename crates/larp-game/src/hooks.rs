@@ -747,6 +747,14 @@ pub struct GlobalTables {
     /// block (bit 0: written this frame), and the number of blocks.
     pub written: usize,
     pub blocks: usize,
+    /// Offset in the image of the byte the title sets to 1 at the end of
+    /// `gpu_frame_pools_init` (title+0xcc8170), once its per-frame GPU
+    /// memory pools (cursors at 0x1477ae340) are made. The loading screen's
+    /// renderer can bind a global block before that: the boot task that
+    /// publishes its object runs before the one that makes the pools, and
+    /// the first bind's 2,044-byte allocation from pool 1 then asserts
+    /// (int3 at title+0x31f50, both pool cursors zero).
+    pub pools_ready: usize,
 }
 
 /// What describes the title's descriptor tables to the layer
@@ -1514,6 +1522,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         ],
         written: 0x765_1190,
         blocks: 62,
+        // `mov cs:byte_1477AE170, bl` (bl = 1) at title+0xcc893a; nothing
+        // else writes it.
+        pools_ready: 0x77A_E170,
     }),
     descriptor_tables: Some(DescriptorTables {
         // Each begins with eight pushes and the frame's allocation; the

@@ -1159,6 +1159,7 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     if written || GLOBAL_TABLE_INSIDE.get() {
         return original(context, block);
     }
+    frame_pools_made();
     let held = match GLOBAL_TABLE_LOCK.try_lock() {
         Ok(held) => held,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -1182,6 +1183,81 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     result
 }
 
+/// Where the title's byte is that says its per-frame GPU memory pools are
+/// made (`larp_game::hooks::GlobalTables::pools_ready`; 0: not known), and
+/// whether a bind has seen them made, or has given up waiting.
+static FRAME_POOLS_READY: AtomicUsize = AtomicUsize::new(0);
+static FRAME_POOLS_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long a first bind waits for the title to make its frame pools.
+const FRAME_POOLS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Returns once the title's per-frame GPU memory pools are made, or after
+/// [`FRAME_POOLS_WAIT`] (once in the run; later binds go on at once).
+///
+/// A title start-up race: the boot task that publishes the loading
+/// screen's object runs before the one that makes the pools, and the
+/// loading screen's renderer binds global block 0x10 in every frame it
+/// finds that object. A first bind with the block's dirty bit set takes
+/// 2,044 bytes from the top of pool 1, which with the pool not made (its
+/// cursor zero) asserts (int3 at title+0x31f50,
+/// `desc_global_table_bind_gfx_q` title+0x4d5880 -> title+0x4e310f0 ->
+/// title+0x4e319c0 -> title+0x31e30). Seen in three runs (two of them
+/// VIctory's), each in the loading screen's first frames while pipeline
+/// workers kept the cores busy. The pools are made by a boot task on
+/// another thread soon after; this waits for them on the binding thread
+/// instead of letting the frame assert.
+fn frame_pools_made() {
+    if FRAME_POOLS_SEEN.load(Ordering::Acquire) {
+        return;
+    }
+    let at = FRAME_POOLS_READY.load(Ordering::Relaxed);
+    if at == 0 {
+        FRAME_POOLS_SEEN.store(true, Ordering::Release);
+        return;
+    }
+    // SAFETY: the title's byte in its image's `.bss`, written once by the
+    // title (to 1) after the pools' cursors; x86 keeps those stores in
+    // order for this load.
+    let made = || unsafe { (at as *const u8).read_volatile() } == 1;
+    match wait_until(made, FRAME_POOLS_WAIT, std::time::Duration::from_millis(1)) {
+        Some(waited) if waited.is_zero() => {}
+        Some(waited) => tracing::info!(
+            ms = waited.as_millis() as u64,
+            "global tables: a first bind waited for the title to make its frame pools (its start-up race, an \
+             assert at title+0x31f50 otherwise)"
+        ),
+        None => tracing::warn!(
+            ms = FRAME_POOLS_WAIT.as_millis() as u64,
+            "global tables: the title's frame pools were still not made after waiting; binds go on without \
+             waiting (the title may assert at title+0x31f50)"
+        ),
+    }
+    FRAME_POOLS_SEEN.store(true, Ordering::Release);
+}
+
+/// Polls `ready` every `step` until it holds (`Some` of the time waited,
+/// zero if it held at once) or `limit` has passed (`None`).
+fn wait_until(
+    ready: impl Fn() -> bool,
+    limit: std::time::Duration,
+    step: std::time::Duration,
+) -> Option<std::time::Duration> {
+    if ready() {
+        return Some(std::time::Duration::ZERO);
+    }
+    let began = std::time::Instant::now();
+    loop {
+        std::thread::sleep(step);
+        if ready() {
+            return Some(began.elapsed());
+        }
+        if began.elapsed() >= limit {
+            return None;
+        }
+    }
+}
+
 extern "system" fn global_table_bound_gfx(context: u64, block: u64) -> u64 {
     global_table_bound::<0>(context, block)
 }
@@ -1202,6 +1278,7 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
     };
     GLOBAL_TABLE_WRITTEN[0].store(base + tables.written, Ordering::Relaxed);
     GLOBAL_TABLE_WRITTEN[1].store(tables.blocks, Ordering::Relaxed);
+    FRAME_POOLS_READY.store(base + tables.pools_ready, Ordering::Relaxed);
     let binds = [
         ("desc_global_table_bind_gfx_q", global_table_bound_gfx as *const () as usize),
         ("desc_global_table_bind_compute_q", global_table_bound_compute as *const () as usize),
@@ -2675,5 +2752,32 @@ mod tests {
             assert_eq!(map_upscaler_mode(mode, 0x40, false), mode);
             assert_eq!(map_upscaler_mode(mode, 0x40, true), mode);
         }
+    }
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    use super::wait_until;
+
+    #[test]
+    fn wait_until_ready_at_once_is_zero() {
+        assert_eq!(wait_until(|| true, Duration::from_secs(1), Duration::from_millis(1)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn wait_until_returns_when_ready() {
+        let polls = Cell::new(0);
+        let ready = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 3
+        };
+        let waited = wait_until(ready, Duration::from_secs(5), Duration::from_millis(1));
+        assert!(waited.is_some_and(|w| !w.is_zero() && w < Duration::from_secs(5)), "{waited:?}");
+        assert_eq!(polls.get(), 4);
+    }
+
+    #[test]
+    fn wait_until_gives_up() {
+        let waited = wait_until(|| false, Duration::from_millis(20), Duration::from_millis(1));
+        assert_eq!(waited, None);
     }
 }
