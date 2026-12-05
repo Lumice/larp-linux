@@ -70,6 +70,10 @@ pub(crate) struct Pending {
     /// wait limit on (a frame's asks are counted once per pipeline,
     /// `super::safewait::Holds::ask`).
     pending_frame: AtomicU64,
+    /// The last frame a draw or dispatch used it, with the wait limit on
+    /// (a frame's pipelines are counted once each,
+    /// `super::safewait::Holds::used`).
+    used_frame: AtomicU64,
     /// Whether its draws are never skipped by the wait limit for what its
     /// shaders are, and what said so ([`Pending::never_skip`]).
     never: OnceLock<Option<(super::safewait::Keep, String)>>,
@@ -98,6 +102,7 @@ impl Pending {
             waits: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             pending_frame: AtomicU64::new(u64::MAX),
+            used_frame: AtomicU64::new(u64::MAX),
             never: OnceLock::new(),
         }
     }
@@ -120,6 +125,7 @@ impl Pending {
             waits: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             pending_frame: AtomicU64::new(u64::MAX),
+            used_frame: AtomicU64::new(u64::MAX),
             never: OnceLock::new(),
         }
     }
@@ -535,6 +541,23 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_drawn(&p.key);
         }
     }
+    // With the wait limit on, each frame's pipelines are counted (once
+    // each) before anything is decided, so the first draw after a loading
+    // screen's frames is already held (`super::safewait::Holds::used`).
+    if let Some(limits) = wait_limits()
+        && p.used_frame.load(Ordering::Relaxed) != frame
+        && p.used_frame.swap(frame, Ordering::Relaxed) != frame
+        && let Some(quiet) = HOLDS.used(frame, limits)
+    {
+        tracing::info!(
+            frame,
+            quiet_frames = quiet,
+            hold_frames = limits.hold_frames,
+            busy_pipelines = super::safewait::BUSY_PIPELINES,
+            "pipelines: frames that drew with few pipelines (a loading screen, a menu or a fade) ended; the wait \
+             limit skipped nothing in them, nor in hold_frames frames after (LARP_PIPELINE_WAIT_MS)"
+        );
+    }
     if p.made.get().is_none() {
         start(p, REQUESTED);
         let limits = if p.lasting() || holding_input() { None } else { wait_limits() };
@@ -542,7 +565,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let kept = limits.and_then(|limits| {
             let first_in_frame = p.pending_frame.swap(frame, Ordering::Relaxed) != frame;
             let fixed = p.never_skip();
-            let kept = super::safewait::never_skip(&HOLDS, limits, frame, first_in_frame, fixed.map(|f| f.0));
+            let kept =
+                super::safewait::never_skip(&HOLDS, limits, frame, first_in_frame, waiting(), fixed.map(|f| f.0));
             if let Some(why) = kept {
                 super::pipelog::never_skipped(&p.key, p.kind(), why, fixed.map(|f| f.1.as_str()));
             }
@@ -604,10 +628,13 @@ fn wait_limits() -> Option<&'static super::safewait::Limits> {
                     budget_ms = l.budget.as_millis() as u64,
                     max_pending = l.max_pending,
                     hold_frames = l.hold_frames,
+                    quiet_run = super::safewait::QUIET_RUN,
+                    busy_pipelines = super::safewait::BUSY_PIPELINES,
                     "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS); draws \
                      whose pipeline is not made within it are skipped, except one-time passes, pixel shaders that \
-                     write UAVs, bursts of more than max_pending pipelines not made in a frame, and hold_frames \
-                     frames after the world's start, a load or a burst"
+                     write UAVs, bursts of more than max_pending pipelines not made in a frame or queued, and \
+                     hold_frames frames after the world's start, a load, a burst or quiet_run frames in a row with \
+                     fewer than busy_pipelines pipelines (a loading screen)"
                 );
             }
             limits

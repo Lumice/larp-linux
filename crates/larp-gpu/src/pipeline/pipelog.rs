@@ -274,14 +274,14 @@ pub(crate) fn line() {
     }
     tracing::info!("{}", window_text(WINDOW.take()));
     if let Some(limit) = super::make::wait_limit() {
-        let kept: [u64; 6] = std::array::from_fn(|i| KEPT[i].swap(0, Relaxed));
+        let kept: [u64; 7] = std::array::from_fn(|i| KEPT[i].swap(0, Relaxed));
         tracing::info!("{}; {}", SKIPS.take().text(limit, SKIPPED_TOTAL.load(Relaxed)), kept_text(kept));
     }
 }
 
 /// Draws the never-skip rules kept from the wait limit since the last
 /// line, by [`super::safewait::Keep::index`].
-static KEPT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static KEPT: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// Pipelines said by [`never_skipped`].
 static KEPT_KEYS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
@@ -311,7 +311,7 @@ pub(super) fn never_skipped(key: &str, kind: &'static str, why: super::safewait:
 }
 
 /// The skip line's count of draws kept from the limit, by reason.
-fn kept_text(kept: [u64; 6]) -> String {
+fn kept_text(kept: [u64; 7]) -> String {
     use super::safewait::Keep;
     let parts: Vec<String> = Keep::ALL.iter().map(|k| format!("{} {}", kept[k.index()], k.text())).collect();
     format!("kept from the limit: {} draws ({})", kept.iter().sum::<u64>(), parts.join(", "))
@@ -520,11 +520,12 @@ mod tests {
 
     #[test]
     fn kept_line_counts_by_reason() {
-        let text = kept_text([1, 0, 2, 30, 4, 5]);
+        let text = kept_text([1, 0, 2, 30, 4, 5, 6]);
         assert_eq!(
             text,
-            "kept from the limit: 42 draws (1 named one-time pass, 0 listed shader hash, 2 pixel shader writes a UAV, \
-             30 burst of pipelines not made, 4 after the world's start, 5 after a load)"
+            "kept from the limit: 48 draws (1 named one-time pass, 0 listed shader hash, 2 pixel shader writes a UAV, \
+             30 burst of pipelines not made, 4 after the world's start, 5 after a load, 6 after frames with few \
+             pipelines)"
         );
     }
 

@@ -27,7 +27,21 @@
 //! - within [`Limits::hold_frames`] frames after the world starts (the
 //!   title's render phases are built, `super::make::wait_until_all_made`) or
 //!   after a load (the first game tick after [`LOAD_GAP`] frames with none:
-//!   the loading screen's frames are not ticked).
+//!   the loading screen's frames are not ticked);
+//! - within [`Limits::hold_frames`] frames after [`QUIET_RUN`] frames in a
+//!   row that drew with fewer than [`BUSY_PIPELINES`] pipelines (a loading
+//!   screen, a menu, a fade): [`Holds::used`], counted at each frame's
+//!   first draw, so the world's first frame after a loading screen is held
+//!   from its first draw on. In play-20261205-203012 the loading screen ran
+//!   at 60 fps for 7 s and was ticked, so neither hold above lasted to the
+//!   world's first frame (48733, 110 frames after they ended): its first
+//!   draws, before the burst rule counted 16 pipelines not made, were the
+//!   one-time lighting look-up bakes (`PS_AreaLightIlluminance`,
+//!   `PS_AnisotropicPhaseFunction`, skipped once in the two earlier runs
+//!   with the limit too), and skin stayed dark and oily for the whole run;
+//! - more than [`Limits::max_pending`] pipelines are queued and not made at
+//!   the draw (`super::make::waiting`: the asks of every recording thread,
+//!   and the title's creations, not only this frame's asks so far).
 //!
 //! Each such decision is said once per pipeline in the pipeline log
 //! (`super::pipelog::never_skipped`).
@@ -56,6 +70,13 @@ pub(super) const HOLD_FRAMES: u64 = 300;
 /// Frames with no game tick that make the next tick a load's end.
 pub(super) const LOAD_GAP: u64 = 30;
 
+/// A frame that draws with fewer pipelines than this is a quiet one (a
+/// loading screen draws with 1 to 11, the world with hundreds).
+pub(super) const BUSY_PIPELINES: u64 = 32;
+
+/// Quiet frames in a row that hold ([`Holds::used`]).
+pub(super) const QUIET_RUN: u64 = 3;
+
 impl Limits {
     /// From the variables' values; `None` (the limit off) unless the budget
     /// is a whole number of milliseconds above 0.
@@ -79,11 +100,12 @@ pub(super) enum Keep {
     Burst,
     AfterWorldStart,
     AfterLoad,
+    AfterQuiet,
 }
 
 impl Keep {
-    pub(super) const ALL: [Keep; 6] =
-        [Keep::Named, Keep::Hash, Keep::WritesUav, Keep::Burst, Keep::AfterWorldStart, Keep::AfterLoad];
+    pub(super) const ALL: [Keep; 7] =
+        [Keep::Named, Keep::Hash, Keep::WritesUav, Keep::Burst, Keep::AfterWorldStart, Keep::AfterLoad, Keep::AfterQuiet];
 
     pub(super) fn text(self) -> &'static str {
         match self {
@@ -93,6 +115,7 @@ impl Keep {
             Keep::Burst => "burst of pipelines not made",
             Keep::AfterWorldStart => "after the world's start",
             Keep::AfterLoad => "after a load",
+            Keep::AfterQuiet => "after frames with few pipelines",
         }
     }
 
@@ -134,6 +157,25 @@ pub(super) const NEVER_SKIP_NAMES: &[&str] = &[
     "PS_OctaOrtho",
     // The decoration (skin) bake, all variants (also lasting, `super::make::Pending::lasting`).
     "PS_BakeDecorations_",
+    // The lighting look-up tables, drawn once as the world's first frame
+    // begins (the shader file e4d137db: its full-screen vertex shader and
+    // every table). Skipped in play-20261205-192550, -195104 and -203012
+    // (one draw each), and skin stayed dark and oily.
+    "VS_screenTransformS_e4d137db_",
+    "PS_AreaLightIlluminance_",
+    "PS_AnisotropicPhaseFunction_",
+    "PS_IntegrateEnvBRDF",
+    "PS_IridescenceSpectralIntegration_",
+    // Also drawn once at the world's first frame in the same three runs.
+    "PS_SampleFromHigherResGrid_",
+    // Caches filled at a load and then carried: the sky's reflection, the
+    // water's wave disturbers, static geometry into the trail map, a
+    // probe's faces. (A per-frame pass named here costs only the wait for
+    // its first making.)
+    "ps_sky_paraboloid_reflection_",
+    "PS_SurfaceWaveDisturbers_",
+    "VS_Trail_Static_Geo_",
+    "PS_RenderFaces_",
 ];
 
 /// Shader hashes (first 16 hex digits, as logged) of the same passes, as
@@ -142,6 +184,9 @@ pub(super) const NEVER_SKIP_HASHES: &[&str] = &[
     "42ac930cbc57650f", // PS_ResetExposure_396dfccc
     "519f4440b7429d67", // PS_BakeDecorations_0010_b1e4d949
     "2cdb8b7466ba0b3f", // PS_BakeDecorations_1010_b1e4d949
+    "8919e24c5ce2816a", // PS_AreaLightIlluminance_e4d137db
+    "2a0d503ba0532798", // PS_AnisotropicPhaseFunction_e4d137db
+    "5067d502a1b4ffb4", // PS_SampleFromHigherResGrid_d1cb1475
 ];
 
 /// Whether `name` (a container's entry name) is one of [`NEVER_SKIP_NAMES`].
@@ -184,11 +229,25 @@ pub(super) struct Holds {
     asks: Mutex<(u64, u64)>,
     /// The frame of the last game tick (`u64::MAX`: none yet).
     last_tick: AtomicU64,
+    /// The frame whose pipelines are counted (`u64::MAX`: none yet), how
+    /// many it drew with so far, and the quiet frames in a row before it
+    /// ([`Holds::used`]).
+    seen: AtomicU64,
+    used: AtomicU64,
+    quiet_run: AtomicU64,
 }
 
 impl Holds {
     pub(super) const fn new() -> Holds {
-        Holds { until: AtomicU64::new(0), why: AtomicU8::new(0), asks: Mutex::new((u64::MAX, 0)), last_tick: AtomicU64::new(u64::MAX) }
+        Holds {
+            until: AtomicU64::new(0),
+            why: AtomicU8::new(0),
+            asks: Mutex::new((u64::MAX, 0)),
+            last_tick: AtomicU64::new(u64::MAX),
+            seen: AtomicU64::new(u64::MAX),
+            used: AtomicU64::new(0),
+            quiet_run: AtomicU64::new(0),
+        }
     }
 
     /// Nothing is skipped from `frame` for `frames` frames (a hold already
@@ -198,6 +257,47 @@ impl Holds {
         if self.until.fetch_max(until, Relaxed) < until {
             self.why.store(why.index() as u8, Relaxed);
         }
+    }
+
+    /// A draw or dispatch in `frame` uses a pipeline, the first time in
+    /// that frame (made or not). The first such use of a frame closes the
+    /// frame before it: one that used fewer than [`BUSY_PIPELINES`] (or a
+    /// frame with no draws) is quiet, and after [`QUIET_RUN`] quiet frames
+    /// in a row nothing is skipped for [`Limits::hold_frames`] frames from
+    /// this one, before this draw is decided. Returns the quiet run when a
+    /// busy frame ends one of at least [`QUIET_RUN`] (a loading screen's
+    /// end, for the log), else `None`. A use counted for a frame already
+    /// closed (a thread late with the frame number) is ignored.
+    pub(super) fn used(&self, frame: u64, limits: &Limits) -> Option<u64> {
+        let seen = self.seen.load(Relaxed);
+        if seen == frame {
+            self.used.fetch_add(1, Relaxed);
+            return None;
+        }
+        if seen != u64::MAX && frame < seen {
+            return None;
+        }
+        if self.seen.compare_exchange(seen, frame, Relaxed, Relaxed).is_err() {
+            // Another thread closed the frame first: count this use in it.
+            if self.seen.load(Relaxed) == frame {
+                self.used.fetch_add(1, Relaxed);
+            }
+            return None;
+        }
+        let count = self.used.swap(1, Relaxed);
+        if seen == u64::MAX {
+            return None;
+        }
+        let empty = frame - seen - 1;
+        let before = self.quiet_run.load(Relaxed);
+        let run = if count < BUSY_PIPELINES { before + 1 + empty } else { empty };
+        self.quiet_run.store(run, Relaxed);
+        if run >= QUIET_RUN {
+            self.hold(frame, limits.hold_frames, Keep::AfterQuiet);
+            return None;
+        }
+        // A busy frame closed: did it end a quiet run long enough to hold?
+        (run == 0 && before >= QUIET_RUN).then_some(before)
     }
 
     /// The hold `frame` is in, if any.
@@ -236,15 +336,21 @@ impl Holds {
 
 /// Whether a draw whose pipeline is not made is never skipped, and why: for
 /// what its shaders are (`fixed`), a burst in its frame (counted when
-/// `first_ask_in_frame`), or a hold.
+/// `first_ask_in_frame`) or in the queue (`queued`: pipelines queued and not
+/// made, this one included), or a hold.
 pub(super) fn never_skip(
     holds: &Holds,
     limits: &Limits,
     frame: u64,
     first_ask_in_frame: bool,
+    queued: u64,
     fixed: Option<Keep>,
 ) -> Option<Keep> {
-    let burst = first_ask_in_frame && holds.ask(frame, limits);
+    let mut burst = first_ask_in_frame && holds.ask(frame, limits);
+    if !burst && queued > limits.max_pending {
+        holds.hold(frame, limits.hold_frames, Keep::Burst);
+        burst = true;
+    }
     fixed.or(burst.then_some(Keep::Burst)).or_else(|| holds.held(frame))
 }
 
@@ -279,11 +385,22 @@ mod tests {
         assert!(named("PS_BakeDecorations_0010_b1e4d949_Wrapped"));
         assert!(named("PS_ClearUint32_f05fef9c_Wrapped"));
         assert!(named("PS_InteriorDraw_3e9c96e1_Wrapped"));
+        // The lighting look-up tables of the world's first frame.
+        assert!(named("PS_AreaLightIlluminance_e4d137db_Wrapped"));
+        assert!(named("PS_AnisotropicPhaseFunction_e4d137db_Wrapped"));
+        assert!(named("PS_IntegrateEnvBRDF_Beckmann_e4d137db_Wrapped"));
+        assert!(named("PS_IntegrateEnvBRDF_e4d137db_Wrapped"));
+        assert!(named("VS_screenTransformS_e4d137db_Wrapped"));
+        assert!(named("PS_SampleFromHigherResGrid_d1cb1475_Wrapped"));
+        assert!(named("VS_Trail_Static_Geo_1f38d2c5_Wrapped"));
         // Per-frame passes are not.
         assert!(!named("PS_DeferredTextured_c5fd36bb_Wrapped"));
         assert!(!named("PS_VehicleInteriorDepthBounds_245b5f3c_Wrapped"));
         assert!(!named("PS_ClearCoatSomething_00000000_Wrapped"));
         assert!(!named("MS_VS_TransformD_c5fd36bb_Wrapped"));
+        // The same full-screen vertex shader name from another file is not.
+        assert!(!named("VS_screenTransformS_00000000_Wrapped"));
+        assert!(!named("PS_DeferredPedTexturedNC_Packed_00000000_Wrapped"));
     }
 
     #[test]
@@ -306,17 +423,17 @@ mod tests {
         let holds = Holds::new();
         // Three pipelines not made in frame 5: not a burst.
         for _ in 0..3 {
-            assert_eq!(never_skip(&holds, &LIMITS, 5, true, None), None);
+            assert_eq!(never_skip(&holds, &LIMITS, 5, true, 0, None), None);
         }
         // A fourth is, and holds from frame 5 for 10 frames.
-        assert_eq!(never_skip(&holds, &LIMITS, 5, true, None), Some(Keep::Burst));
+        assert_eq!(never_skip(&holds, &LIMITS, 5, true, 0, None), Some(Keep::Burst));
         // Asks again in the frame are not counted, but are in the hold.
-        assert_eq!(never_skip(&holds, &LIMITS, 5, false, None), Some(Keep::Burst));
-        assert_eq!(never_skip(&holds, &LIMITS, 14, true, None), Some(Keep::Burst));
-        assert_eq!(never_skip(&holds, &LIMITS, 15, true, None), None);
+        assert_eq!(never_skip(&holds, &LIMITS, 5, false, 0, None), Some(Keep::Burst));
+        assert_eq!(never_skip(&holds, &LIMITS, 14, true, 0, None), Some(Keep::Burst));
+        assert_eq!(never_skip(&holds, &LIMITS, 15, true, 0, None), None);
         // A new frame counts anew.
         for _ in 0..2 {
-            assert_eq!(never_skip(&holds, &LIMITS, 16, true, None), None);
+            assert_eq!(never_skip(&holds, &LIMITS, 16, true, 0, None), None);
         }
     }
 
@@ -324,10 +441,10 @@ mod tests {
     fn fixed_reasons_come_first_and_still_count() {
         let holds = Holds::new();
         for _ in 0..3 {
-            assert_eq!(never_skip(&holds, &LIMITS, 7, true, Some(Keep::Named)), Some(Keep::Named));
+            assert_eq!(never_skip(&holds, &LIMITS, 7, true, 0, Some(Keep::Named)), Some(Keep::Named));
         }
         // The fourth not-made pipeline of the frame makes the burst.
-        assert_eq!(never_skip(&holds, &LIMITS, 7, true, None), Some(Keep::Burst));
+        assert_eq!(never_skip(&holds, &LIMITS, 7, true, 0, None), Some(Keep::Burst));
     }
 
     #[test]
@@ -354,6 +471,116 @@ mod tests {
         holds.hold(300, 50, Keep::AfterWorldStart);
         holds.hold(301, 5, Keep::Burst);
         assert_eq!(holds.held(340), Some(Keep::AfterWorldStart));
+    }
+
+    /// Draws a frame with `pipelines` pipelines (each used once).
+    fn frame(holds: &Holds, limits: &Limits, frame: u64, pipelines: u64) -> Option<u64> {
+        let mut ended = None;
+        for _ in 0..pipelines {
+            ended = ended.or(holds.used(frame, limits));
+        }
+        ended
+    }
+
+    #[test]
+    fn quiet_frames_hold_the_next_busy_ones_from_their_first_draw() {
+        let holds = Holds::new();
+        // The world, busy: nothing held.
+        for f in 100..110 {
+            assert_eq!(frame(&holds, &LIMITS, f, 200), None);
+        }
+        assert_eq!(holds.held(109), None);
+        // A loading screen: few pipelines per frame, and one frame with no draws.
+        for f in 110..120 {
+            if f != 115 {
+                assert_eq!(frame(&holds, &LIMITS, f, 4), None);
+            }
+        }
+        // The world's first frame: its first draw closes the loading
+        // screen's last frame, and is held before it is decided.
+        assert_eq!(holds.used(120, &LIMITS), None);
+        assert_eq!(holds.held(120), Some(Keep::AfterQuiet));
+        assert_eq!(never_skip(&holds, &LIMITS, 120, true, 0, None), Some(Keep::AfterQuiet));
+        frame(&holds, &LIMITS, 120, 199);
+        // Its end is said once, with the quiet run (10 frames, one with no draws).
+        assert_eq!(frame(&holds, &LIMITS, 121, 200), Some(10));
+        assert_eq!(frame(&holds, &LIMITS, 122, 200), None);
+        // The hold lasts hold_frames frames from the first busy one.
+        assert_eq!(holds.held(129), Some(Keep::AfterQuiet));
+        assert_eq!(holds.held(130), None);
+    }
+
+    #[test]
+    fn short_quiet_runs_do_not_hold() {
+        let holds = Holds::new();
+        frame(&holds, &LIMITS, 10, 200);
+        // Two quiet frames (fewer than QUIET_RUN), then busy again.
+        frame(&holds, &LIMITS, 11, 5);
+        frame(&holds, &LIMITS, 12, 5);
+        assert_eq!(frame(&holds, &LIMITS, 13, 200), None);
+        assert_eq!(frame(&holds, &LIMITS, 14, 200), None);
+        assert_eq!(holds.held(14), None);
+        // Busy frames only: never held.
+        for f in 15..40 {
+            frame(&holds, &LIMITS, f, BUSY_PIPELINES);
+        }
+        assert_eq!(holds.held(39), None);
+        // Frames with no draws at all are quiet: a gap of QUIET_RUN holds.
+        frame(&holds, &LIMITS, 40 + QUIET_RUN, 1);
+        assert!(holds.held(40 + QUIET_RUN).is_some());
+    }
+
+    #[test]
+    fn a_late_frame_number_is_ignored() {
+        let holds = Holds::new();
+        frame(&holds, &LIMITS, 50, 200);
+        frame(&holds, &LIMITS, 51, 200);
+        // A thread still drawing with frame 50 neither reopens it nor counts.
+        assert_eq!(frame(&holds, &LIMITS, 50, 5), None);
+        assert_eq!(frame(&holds, &LIMITS, 52, 200), None);
+        assert_eq!(holds.held(52), None);
+    }
+
+    #[test]
+    fn a_queue_of_pipelines_not_made_is_a_burst() {
+        let holds = Holds::new();
+        // The first not-made pipeline of a frame, with more than max_pending queued.
+        assert_eq!(never_skip(&holds, &LIMITS, 30, true, LIMITS.max_pending + 1, None), Some(Keep::Burst));
+        assert_eq!(holds.held(39), Some(Keep::Burst));
+        assert_eq!(never_skip(&holds, &LIMITS, 40, true, LIMITS.max_pending, None), None);
+    }
+
+    /// play-20261205-203012 with the default limits: the game's first tick
+    /// (48183), the render phases built (48352), a loading screen at 60 fps
+    /// with up to 11 draws a frame until the world's first frame (48733),
+    /// whose first draws were the lighting look-up bakes. Before, every hold
+    /// had ended at 48652 and the first 16 were skipped.
+    #[test]
+    fn world_entry_of_play_20261205_203012_is_held() {
+        let limits = Limits { budget: Duration::from_millis(8), max_pending: MAX_PENDING, hold_frames: HOLD_FRAMES };
+        let holds = Holds::new();
+        for f in 48000..48733 {
+            if f >= 48183 {
+                holds.ticked(f, limits.hold_frames);
+            }
+            if f == 48352 {
+                holds.hold(f, limits.hold_frames, Keep::AfterWorldStart);
+            }
+            frame(&holds, &limits, f, 6);
+        }
+        assert_eq!(holds.used(48733, &limits), None);
+        // The look-up bakes, by any rule: held whatever their names.
+        for _ in 0..3 {
+            assert_eq!(never_skip(&holds, &limits, 48733, true, 1, None), Some(Keep::AfterQuiet));
+        }
+        // And named too.
+        let lut = [
+            Stage { stage: "vertex", hash: "ce57291b5a1750ca", name: Some("VS_screenTransformS_e4d137db_Wrapped") },
+            Stage { stage: "pixel", hash: "2a0d503ba0532798", name: Some("PS_AnisotropicPhaseFunction_e4d137db_Wrapped") },
+        ];
+        assert_eq!(classify(&lut, |_| false).map(|k| k.0), Some(Keep::Named));
+        let nameless = [Stage { stage: "pixel", hash: "8919e24c5ce2816a", name: None }];
+        assert_eq!(classify(&nameless, |_| false).map(|k| k.0), Some(Keep::Hash));
     }
 
     /// Offline: how the rules take the pipelines of a cache's list
