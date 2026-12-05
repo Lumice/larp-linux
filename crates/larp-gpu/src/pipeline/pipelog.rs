@@ -15,12 +15,22 @@
 //! the same way. And next to the frame line every 5 s, the makings of those
 //! seconds ([`line`]).
 //!
+//! With the opt-in wait limit (`LARP_PIPELINE_WAIT_MS`, upstream 15cdc7f),
+//! title threads do not make graphics pipelines and skip a draw whose
+//! pipeline is not made within the frame's limit. Then a second 5 s line
+//! counts those skipped draws, in all and per pipeline key, and the
+//! limited waits (how many got their pipeline in time, how long they
+//! waited, how many found the frame's limit already spent), so one run
+//! shows whether the stalls turned into skips; and the line of a pipeline
+//! made after start-up says how many draws were skipped for it.
+//!
 //! Off, what it adds is a thread-local read where a pipeline is made from a
 //! blob or compiled and where a shader is translated, and a cached flag's
 //! read where a title thread or a worker makes one: nothing per draw.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -171,6 +181,8 @@ pub(super) struct Made<'a> {
     pub(super) probe: Probe,
     /// Waits other threads began for it.
     pub(super) waits: u64,
+    /// Draws skipped for it by the wait limit before it was made.
+    pub(super) skipped: u64,
     pub(super) title_threads_waiting: u64,
     pub(super) shaders: &'a dyn std::fmt::Debug,
 }
@@ -241,18 +253,122 @@ pub(super) fn made(m: Made<'_>) {
         blob_kb = p.blob_bytes / 1024,
         creations = p.creations,
         other_threads_waited = m.waits,
+        draws_skipped = m.skipped,
         title_threads_waiting_now = m.title_threads_waiting,
         shaders = ?m.shaders,
         "pipeline made after start-up (LARP_PIPELINE_LOG)"
     );
 }
 
-/// The window's line, next to the frame line (every 5 s), if the log is on.
+/// The window's line, next to the frame line (every 5 s), if the log is on;
+/// and with the wait limit on, the line of draws it skipped.
 pub(crate) fn line() {
     if !on() {
         return;
     }
     tracing::info!("{}", window_text(WINDOW.take()));
+    if let Some(limit) = super::make::wait_limit() {
+        tracing::info!("{}", SKIPS.take().text(limit, SKIPPED_TOTAL.load(Relaxed)));
+    }
+}
+
+/// Draws skipped by the wait limit, and its waits, since the last line.
+struct Skips {
+    /// Per pipeline key: draws skipped, and its kind.
+    by_key: Mutex<BTreeMap<String, (u64, &'static str)>>,
+    /// Limited waits: begun, ended with the pipeline made, µs waited, and
+    /// those that found the frame's limit already spent (no wait).
+    waits: [AtomicU64; 4],
+}
+
+/// What [`Skips::take`] took.
+struct SkipWindow {
+    /// Most skipped first.
+    by_key: Vec<(String, u64, &'static str)>,
+    waits: [u64; 4],
+}
+
+impl Skips {
+    const fn new() -> Skips {
+        Skips { by_key: Mutex::new(BTreeMap::new()), waits: [const { AtomicU64::new(0) }; 4] }
+    }
+
+    fn skip(&self, key: &str, kind: &'static str) {
+        let mut by_key = self.by_key.lock().unwrap_or_else(|e| e.into_inner());
+        match by_key.get_mut(key) {
+            Some(e) => e.0 += 1,
+            None => {
+                by_key.insert(key.to_owned(), (1, kind));
+            }
+        }
+    }
+
+    fn wait(&self, waited: bool, made: bool, took: Duration) {
+        if waited {
+            self.waits[0].fetch_add(1, Relaxed);
+            self.waits[1].fetch_add(u64::from(made), Relaxed);
+            self.waits[2].fetch_add(u64::try_from(took.as_micros()).unwrap_or(u64::MAX), Relaxed);
+        } else {
+            self.waits[3].fetch_add(1, Relaxed);
+        }
+    }
+
+    fn take(&self) -> SkipWindow {
+        let by_key = std::mem::take(&mut *self.by_key.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut by_key: Vec<_> = by_key.into_iter().map(|(k, (n, kind))| (k, n, kind)).collect();
+        by_key.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        SkipWindow { by_key, waits: std::array::from_fn(|i| self.waits[i].swap(0, Relaxed)) }
+    }
+}
+
+impl SkipWindow {
+    /// Keys named in the line, most skipped first.
+    const NAMED: usize = 8;
+
+    fn text(&self, limit: Duration, total: u64) -> String {
+        let draws: u64 = self.by_key.iter().map(|e| e.1).sum();
+        let named: Vec<String> =
+            self.by_key.iter().take(Self::NAMED).map(|(k, n, kind)| format!("{k} {kind} x{n}")).collect();
+        let more = self.by_key.len().saturating_sub(Self::NAMED);
+        format!(
+            "draws skipped for the wait limit since the last line (LARP_PIPELINE_WAIT_MS={} ms): {} draws of {} \
+             pipelines [{}{}]; limited waits: {} ({} got their pipeline in time, {} ms waited), {} found the frame's \
+             limit spent; skipped since start: {}",
+            limit.as_millis(),
+            draws,
+            self.by_key.len(),
+            named.join(", "),
+            if more > 0 { format!(", {more} more") } else { String::new() },
+            self.waits[0],
+            self.waits[1],
+            ms(self.waits[2]),
+            self.waits[3],
+            total,
+        )
+    }
+}
+
+static SKIPS: Skips = Skips::new();
+static SKIPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// A draw with pipeline `key` was skipped: the wait limit ran out before it
+/// was made. Counted if the log is on.
+pub(super) fn skipped(key: &str, kind: &'static str) {
+    if !on() {
+        return;
+    }
+    SKIPPED_TOTAL.fetch_add(1, Relaxed);
+    SKIPS.skip(key, kind);
+}
+
+/// A limited wait ended (`waited`: false if the frame's limit was spent
+/// already), with its pipeline `made` or not, after `took`. Counted if the
+/// log is on.
+pub(super) fn budget_wait(waited: bool, made: bool, took: Duration) {
+    if !on() {
+        return;
+    }
+    SKIPS.wait(waited, made, took);
 }
 
 fn window_text(w: [u64; 8]) -> String {
@@ -319,6 +435,42 @@ mod tests {
         let text = window_text(taken);
         assert!(text.contains(": 3 in 1124.0 ms, longest 1101.0 ms (1 loaded from blobs, 1 compiled, 1 other)"), "{text}");
         assert!(text.ends_with("waited: 1 in 40.0 ms"), "{text}");
+    }
+
+    #[test]
+    fn skips_count_per_key_and_reset() {
+        let s = Skips::new();
+        for _ in 0..3 {
+            s.skip("aaaa", "graphics");
+        }
+        s.skip("bbbb", "mesh");
+        s.wait(true, true, Duration::from_micros(1500));
+        s.wait(true, false, Duration::from_millis(4));
+        s.wait(false, false, Duration::ZERO);
+        let w = s.take();
+        assert_eq!(w.by_key, vec![("aaaa".to_owned(), 3, "graphics"), ("bbbb".to_owned(), 1, "mesh")]);
+        assert_eq!(w.waits, [2, 1, 5_500, 1]);
+        let text = w.text(Duration::from_millis(8), 11);
+        assert!(text.contains("(LARP_PIPELINE_WAIT_MS=8 ms): 4 draws of 2 pipelines [aaaa graphics x3, bbbb mesh x1]"), "{text}");
+        assert!(text.contains("limited waits: 2 (1 got their pipeline in time, 5.5 ms waited), 1 found"), "{text}");
+        assert!(text.ends_with("skipped since start: 11"), "{text}");
+        let empty = s.take();
+        assert!(empty.by_key.is_empty());
+        assert_eq!(empty.waits, [0; 4]);
+        assert!(empty.text(Duration::from_millis(4), 11).contains(": 0 draws of 0 pipelines []"));
+    }
+
+    #[test]
+    fn skip_line_names_the_most_skipped() {
+        let s = Skips::new();
+        for i in 0..10u64 {
+            for _ in 0..=i {
+                s.skip(&format!("k{i:02}"), "graphics");
+            }
+        }
+        let text = s.take().text(Duration::from_millis(4), 55);
+        assert!(text.contains("[k09 graphics x10, k08 graphics x9,"), "{text}");
+        assert!(text.contains("k02 graphics x3, 2 more]"), "{text}");
     }
 
     #[test]
