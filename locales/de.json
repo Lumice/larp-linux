@@ -456,6 +456,8 @@
         "share.import_failed": "Nicht importiert: {0}",
         "share.imported": "Importiert: {0} angewendet, {1} übersprungen, {2} ignoriert.",
         "share.restart": "Einiges braucht einen Neustart.",
+        "status.antilag2_frame_generation": "Aus, solange die Frame-Erzeugung läuft.",
+        "status.antilag2_next_tick": "Wird beim nächsten Spiel-Tick an den Treiber übergeben.",
         "status.ditto_answers": "DittoSR antwortet.",
         "status.ditto_version_answers": "{0} antwortet.",
         "status.dlss_answers": "DLSS aktiv.",

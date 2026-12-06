@@ -452,6 +452,8 @@
         "share.import_failed": "Não importado: {0}",
         "share.imported": "Importado: {0} aplicados, {1} pulados, {2} ignorados.",
         "share.restart": "Alguns precisam de reinício.",
+        "status.antilag2_frame_generation": "Desligado enquanto a geração de quadros roda.",
+        "status.antilag2_next_tick": "Será entregue ao driver no próximo tick do jogo.",
         "status.ditto_answers": "DittoSR responde.",
         "status.ditto_version_answers": "{0} responde.",
         "status.dlss_answers": "DLSS responde.",

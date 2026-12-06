@@ -453,6 +453,8 @@
         "share.import_failed": "Not imported: {0}",
         "share.imported": "Imported: {0} applied, {1} skipped, {2} ignored.",
         "share.restart": "Some need a restart.",
+        "status.antilag2_frame_generation": "Off while frame generation runs.",
+        "status.antilag2_next_tick": "Given to the driver at the title's next game tick.",
         "status.ditto_answers": "DittoSR answers.",
         "status.ditto_version_answers": "{0} answers.",
         "status.dlss_answers": "DLSS answers.",
