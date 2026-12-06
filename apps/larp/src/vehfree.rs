@@ -23,9 +23,17 @@
 //!   the block stays taken). A warning says so with the loop's nodes, the
 //!   first time and then at 2, 4, 8, ... times; the node table and the
 //!   pool's globals go to `stalls.log` in `LARP_DATA_DIR` (the run's
-//!   `larp-stalls.log`), once a run. The guard also says when an alloc is
-//!   asked for an owner node that is still linked (see below; once, then
-//!   at powers of two, with a dump of its own the first time).
+//!   `larp-stalls.log`), once a run. The same holds for the links the
+//!   title uses at the node its walk stopped on (the block an alloc found,
+//!   the next block of a free that merges both neighbours): each must name
+//!   a node of the table. And for the free's search for an unused
+//!   free-block node: if it would find none and stop on the head (an
+//!   `int3` at title+0xAD52AB) or past the table, the free is not run.
+//!   The guard also says when an alloc is asked for an owner node that is
+//!   still linked (see below): the first 20 times a run with the thread,
+//!   the owner's record (`+12`/`+14` sizes, `+24` reference count, `+36`
+//!   handle count) and the title's frames on the stack, then their count
+//!   at powers of two; a dump of its own the first time.
 //! - `LARP_VEH_REALLOC_FREE=1` (implies the guard): an alloc for an owner
 //!   node that is still linked frees it first (through the guarded free),
 //!   and returns "no room" if that free is refused.
@@ -151,21 +159,28 @@ enum Walk {
     /// `path[from]` on.
     Loops { path: Vec<u16>, from: usize },
     /// It would read node `index` (past the table, or not one a walk may
-    /// end on) after `after` (`None`: the first read).
+    /// end on) after `after` (`None`: the first read). Also a link the
+    /// title uses at the node its walk stopped on (`after`) that names no
+    /// node of the table.
     Off { index: u16, after: Option<u16> },
+    /// The free's search for an unused free-block node finds none and stops
+    /// on node `at`: the head (the title's `int3` at title+0xAD52AB), the
+    /// sentinel, or past the table.
+    NoSpare { at: u16 },
 }
 
 /// The walk from `start`, as `step` goes at each node, made at most once
-/// over each node (no allocation unless it does not end).
-fn walk(pool: &Pool, start: u16, step: impl Fn(&Node) -> Step) -> Walk {
+/// over each node (no allocation unless it does not end): `Ok` with the
+/// node it stops on.
+fn walk(pool: &Pool, start: u16, step: impl Fn(&Node) -> Step) -> Result<(u16, Node), Walk> {
     let mut at = start;
     let mut prev = None;
     for _ in 0..=pool.count() {
         let Some(node) = pool.node(at) else {
-            return Walk::Off { index: at, after: prev };
+            return Err(Walk::Off { index: at, after: prev });
         };
         match step(&node) {
-            Step::Stop => return Walk::Ends,
+            Step::Stop => return Ok((at, node)),
             Step::Next(next) => {
                 prev = Some(at);
                 at = next;
@@ -179,22 +194,36 @@ fn walk(pool: &Pool, start: u16, step: impl Fn(&Node) -> Step) -> Walk {
     loop {
         let i = usize::from(at);
         if seen[i] != usize::MAX {
-            return Walk::Loops { from: seen[i], path };
+            return Err(Walk::Loops { from: seen[i], path });
         }
         seen[i] = path.len();
         path.push(at);
         match pool.node(at).map(|n| step(&n)) {
             Some(Step::Next(next)) if usize::from(next) < pool.count() => at = next,
             // Not reached: the first walk did not end.
-            _ => return Walk::Ends,
+            _ => return Err(Walk::Ends),
         }
+    }
+}
+
+/// The links the title uses at node `at`, where its walk stopped, each
+/// one a node of the table, or the first that is not. The title loads
+/// them sign-extended and indexes with their low 32 bits, so 0xFFFF lands
+/// about 80 GB past the table.
+fn links_in(pool: &Pool, at: u16, links: &[u16]) -> Walk {
+    match links.iter().find(|&&l| pool.node(l).is_none()) {
+        Some(&index) => Walk::Off { index, after: Some(at) },
+        None => Walk::Ends,
     }
 }
 
 /// `sub_142626830(owner, size)`'s walk: from the head's `free_next`, the
 /// first block of `size` or more, or the sentinel. The loop compares the
 /// sign-extended link with the zero-extended sentinel; the first test is
-/// of 16 bits.
+/// of 16 bits. On the block found the title links the owner in before it
+/// (the block's `addr_prev`, 0x1426268A5) and, on an exact fit, takes the
+/// block out of both lists (its `addr_next`, 0x1426268BF, and its free
+/// links in `sub_1426268F0`).
 fn first_fit(pool: &Pool, size: u32) -> Walk {
     let Some(head) = pool.node(pool.head) else {
         return Walk::Off { index: pool.head, after: None };
@@ -203,17 +232,26 @@ fn first_fit(pool: &Pool, size: u32) -> Walk {
         return Walk::Ends;
     }
     let sentinel = u32::from(pool.sentinel);
-    walk(pool, head.free_next, |n| {
+    let found = walk(pool, head.free_next, |n| {
         if n.size >= size || n.free_next as i16 as i32 as u32 == sentinel {
             Step::Stop
         } else {
             Step::Next(n.free_next)
         }
-    })
+    });
+    match found {
+        Ok((at, n)) if n.size == size => links_in(pool, at, &[n.addr_prev, n.addr_next, n.free_prev, n.free_next]),
+        Ok((at, n)) if n.size > size => links_in(pool, at, &[n.addr_prev]),
+        Ok(_) => Walk::Ends,
+        Err(w) => w,
+    }
 }
 
 /// `sub_142626930(owner, size)`'s walk: from the sentinel's `free_prev`
-/// back to the head, the last block of `size` or more.
+/// back to the head, the last block of `size` or more. On the block found
+/// the title links the owner in after it (the block's `addr_next`,
+/// 0x1426269A3) and, on an exact fit, takes the block out of both lists
+/// (its `addr_prev`, 0x1426269B9, and its free links in `sub_1426268F0`).
 fn last_fit(pool: &Pool, size: u32) -> Walk {
     let Some(sentinel) = pool.node(pool.sentinel) else {
         return Walk::Off { index: pool.sentinel, after: None };
@@ -222,22 +260,42 @@ fn last_fit(pool: &Pool, size: u32) -> Walk {
         return Walk::Ends;
     }
     let head = u32::from(pool.head);
-    walk(pool, sentinel.free_prev, |n| {
+    let found = walk(pool, sentinel.free_prev, |n| {
         if n.size >= size || n.free_prev as i16 as i32 as u32 == head {
             Step::Stop
         } else {
             Step::Next(n.free_prev)
         }
-    })
+    });
+    match found {
+        Ok((at, n)) if n.size == size => links_in(pool, at, &[n.addr_next, n.addr_prev, n.free_prev, n.free_next]),
+        Ok((at, n)) if n.size > size => links_in(pool, at, &[n.addr_next]),
+        Ok(_) => Walk::Ends,
+        Err(w) => w,
+    }
+}
+
+/// The free-block node `sub_140AD5100` takes for the block it frees when
+/// neither neighbour is free: the first of size 0 from the first
+/// free-block node on (0x140AD51B0; the search does not skip the head or
+/// the sentinel), else where the search ends.
+fn spare(pool: &Pool) -> u16 {
+    let first = usize::from(pool.first_free);
+    (first..pool.count())
+        .find(|&i| pool.node(i as u16).is_some_and(|n| n.size == 0))
+        .unwrap_or(pool.count().max(first)) as u16
 }
 
 /// `sub_140AD5100(owner)`'s walk: none if the node is not linked or an
-/// address neighbour is a free block (it merges instead); else from its
-/// `addr_prev` back past owner nodes to the free block or the head the
-/// new block is linked in after. The walk in the title reads the lists
-/// after the new block took the owner's place; it goes the same way
-/// except that it stops at the new block where this one would go on
-/// through the owner, so this one ending means the title's does.
+/// address neighbour is a free block (it merges instead; with both free,
+/// the second merge, `sub_140AD52F0` at 0x140AD532D, takes the next
+/// block's `addr_next` and `free_next`); else an unused free-block node
+/// for the block ([`spare`]), then a walk from its `addr_prev` back past
+/// owner nodes to the free block or the head the new block is linked in
+/// after. The walk in the title reads the lists after the new block took
+/// the owner's place; it goes the same way except that it stops at the
+/// new block where this one would go on through the owner, so this one
+/// ending means the title's does.
 fn free_walk(pool: &Pool, owner: u16) -> Walk {
     let Some(node) = pool.node(owner) else {
         return Walk::Off { index: owner, after: None };
@@ -250,8 +308,17 @@ fn free_walk(pool: &Pool, owner: u16) -> Walk {
             return Walk::Off { index: neighbour, after: Some(owner) };
         }
     }
-    if pool.is_free(node.addr_prev) || pool.is_free(node.addr_next) {
-        return Walk::Ends;
+    match (pool.is_free(node.addr_prev), pool.is_free(node.addr_next)) {
+        (true, true) => {
+            let next = pool.node(node.addr_next).expect("looked at above");
+            return links_in(pool, node.addr_next, &[next.addr_next, next.free_next]);
+        }
+        (true, false) | (false, true) => return Walk::Ends,
+        (false, false) => {}
+    }
+    let at = spare(pool);
+    if pool.node(at).is_none() || at == pool.head || at == pool.sentinel {
+        return Walk::NoSpare { at };
     }
     // The node the walk ends on, and the one before it.
     let mut end = (node.addr_prev, owner);
@@ -260,15 +327,9 @@ fn free_walk(pool: &Pool, owner: u16) -> Walk {
         let found = walk(pool, node.addr_prev, |n| {
             if n.addr_prev >= first_free { Step::Stop } else { Step::Next(n.addr_prev) }
         });
-        if found != Walk::Ends {
-            return found;
-        }
-        // Again to its end: it ended, so in at most a node count of steps.
-        let mut at = node.addr_prev;
-        while at < first_free {
-            let prev = pool.node(at).map_or(NONE, |n| n.addr_prev);
-            end = (prev, at);
-            at = prev;
+        match found {
+            Ok((at, n)) => end = (n.addr_prev, at),
+            Err(w) => return w,
         }
     }
     // It ends on a free block or the head, whose free_next is a node.
@@ -323,6 +384,18 @@ fn describe(pool: &Pool, found: &Walk) -> String {
             ),
             None => format!("it would start at node {} (of {})", link(*index), pool.count()),
         },
+        Walk::NoSpare { at } => format!(
+            "no unused free-block node for the freed block: the title's search for one stops on node {} (of {}), {}",
+            link(*at),
+            pool.count(),
+            if *at == pool.head {
+                "the head, where the title stops on an int3 (title+0xAD52AB)"
+            } else if *at == pool.sentinel {
+                "the sentinel"
+            } else {
+                "past the table"
+            }
+        ),
     }
 }
 
@@ -377,9 +450,146 @@ fn say(count: u64) -> bool {
     count.is_power_of_two()
 }
 
+/// "Still linked" lines said in full a run; after them, their count at
+/// powers of two.
+const LINKED_FULL: u64 = 20;
+/// Title frames a "still linked" line names, at most.
+const CHAIN: usize = 8;
+
+/// What to say for the `count`th "still linked" alloc of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// The line with the probe's detail.
+    Full,
+    /// Only the count.
+    Count,
+    /// Nothing.
+    Quiet,
+}
+
+fn linked_line(count: u64) -> Line {
+    if (1..=LINKED_FULL).contains(&count) {
+        Line::Full
+    } else if say(count) {
+        Line::Count
+    } else {
+        Line::Quiet
+    }
+}
+
+/// The record that owns node `owner`, of `records` (record `i` owns nodes
+/// `i` and `i + records`): its index and whether the node is its second
+/// buffer's.
+fn record_of(owner: u16, records: u32) -> Option<(u32, bool)> {
+    let owner = u32::from(owner);
+    if owner < records {
+        Some((owner, false))
+    } else if owner < records.saturating_mul(2) {
+        Some((owner - records, true))
+    } else {
+        None
+    }
+}
+
+/// Bytes of one record.
+const RECORD: usize = 48;
+
+/// The fields of a record (`qword_14908EFF0`, 48 bytes each) the "still
+/// linked" line gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Record {
+    /// +0, +2: its two owner nodes.
+    nodes: [u16; 2],
+    /// +12, +14: its two buffers' sizes (`sub_140BC0530` zeroes the first
+    /// before its alloc, `sub_140BC0670` the second).
+    sizes: [u16; 2],
+    /// +24: the reference count (u8).
+    refs: u8,
+    /// +36: entity handles in its list.
+    handles: u32,
+}
+
+impl Record {
+    fn read(b: &[u8; RECORD]) -> Self {
+        let u16_at = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+        Self {
+            nodes: [u16_at(0), u16_at(2)],
+            sizes: [u16_at(12), u16_at(14)],
+            refs: b[24],
+            handles: u32::from_le_bytes(b[36..40].try_into().unwrap()),
+        }
+    }
+
+    fn text(&self, index: u32, second: bool) -> String {
+        format!(
+            "record {index} ({} buffer): nodes {}/{} sizes {}/{} refs {} handles {}",
+            if second { "second" } else { "first" },
+            self.nodes[0],
+            self.nodes[1],
+            self.sizes[0],
+            self.sizes[1],
+            self.refs,
+            self.handles
+        )
+    }
+}
+
+/// The calling thread, and the title's frames above us.
+#[cfg(windows)]
+mod host {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+    }
+
+    pub(super) fn thread() -> u32 {
+        // SAFETY: no arguments.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    /// The return addresses on this thread's stack that lie in the title
+    /// (`base`, `size` bytes), nearest first, as offsets in it.
+    pub(super) fn title_chain(base: usize, size: usize) -> Vec<usize> {
+        let mut frames = [std::ptr::null_mut(); 32];
+        // SAFETY: room for the frames asked for.
+        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+        frames[..usize::from(n)]
+            .iter()
+            .map(|&f| f as usize)
+            .filter(|&f| f >= base && f - base < size)
+            .map(|f| f - base)
+            .take(super::CHAIN)
+            .collect()
+    }
+}
+
+#[cfg(not(windows))]
+mod host {
+    pub(super) fn thread() -> u32 {
+        0
+    }
+
+    pub(super) fn title_chain(_base: usize, _size: usize) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+fn chain_text(chain: &[usize]) -> String {
+    if chain.is_empty() {
+        return "none".to_owned();
+    }
+    chain.iter().map(|f| format!("title+{f:#x}")).collect::<Vec<_>>().join(" < ")
+}
+
 /// Where the pool's globals are in the image, and the switches.
 struct Places {
     base: usize,
+    image_size: usize,
+    records: usize,
+    record_count: usize,
     count: usize,
     table: usize,
     first_free: usize,
@@ -424,6 +634,26 @@ unsafe fn with_pool<T>(p: &Places, f: impl FnOnce(&Pool, &[u8]) -> T) -> Option<
         };
         let header = std::slice::from_raw_parts((p.base + p.header) as *const u8, p.header_len);
         Some(f(&pool, header))
+    }
+}
+
+/// The record that owns node `owner`, as the title's globals give it now;
+/// `None` before the title made the records, or for a node no record owns.
+///
+/// # Safety
+/// As [`with_pool`].
+unsafe fn record(p: &Places, owner: u16) -> Option<(u32, bool, Record)> {
+    // SAFETY: the title's globals in its mapped image; the record is in the
+    // table the title made for `records` of them.
+    unsafe {
+        let records = ((p.base + p.record_count) as *const u32).read();
+        let (index, second) = record_of(owner, records)?;
+        let table = ((p.base + p.records) as *const usize).read();
+        if table == 0 {
+            return None;
+        }
+        let bytes = ((table + RECORD * index as usize) as *const [u8; RECORD]).read_unaligned();
+        Some((index, second, Record::read(&bytes)))
     }
 }
 
@@ -501,19 +731,38 @@ fn alloc(original: &AtomicUsize, which: &str, owner: u64, size: u64, walk_of: fn
     let linked = unsafe { with_pool(p, |pool, header| pool.node(index).filter(|n| !n.unlinked()).map(|n| (n, header.to_vec()))) }.flatten();
     if let Some((node, header)) = linked {
         let count = LINKED.fetch_add(1, Ordering::Relaxed) + 1;
+        let line = linked_line(count);
+        let probe = if line == Line::Full {
+            // SAFETY: as above.
+            let owner_record = unsafe { record(p, index) }
+                .map_or_else(|| "no record".to_owned(), |(i, second, r)| r.text(i, second));
+            format!(
+                "; thread {}, {owner_record}, title chain {}",
+                host::thread(),
+                chain_text(&host::title_chain(p.base, p.image_size))
+            )
+        } else {
+            String::new()
+        };
         let what = format!(
-            "an alloc ({which}) of {size} for owner node {} that is still linked, never freed ({count} this run)",
+            "an alloc ({which}) of {size} for owner node {} that is still linked, never freed ({count} this run{probe})",
             node.text(index)
         );
-        if say(count) {
-            tracing::warn!(
-                "veh pool: {what}: {} (LARP_VEH_FREELIST_GUARD)",
-                if p.realloc_free {
-                    "it is freed first (LARP_VEH_REALLOC_FREE)"
-                } else {
-                    "linking it again breaks the pool's lists (LARP_VEH_REALLOC_FREE=1 frees it first)"
-                }
-            );
+        let then = if p.realloc_free {
+            "it is freed first (LARP_VEH_REALLOC_FREE)"
+        } else {
+            "linking it again breaks the pool's lists (LARP_VEH_REALLOC_FREE=1 frees it first)"
+        };
+        match line {
+            Line::Full if count == LINKED_FULL => tracing::warn!(
+                "veh pool: {what}: {then} (LARP_VEH_FREELIST_GUARD; the next ones are counted, not said)"
+            ),
+            Line::Full => tracing::warn!("veh pool: {what}: {then} (LARP_VEH_FREELIST_GUARD)"),
+            Line::Count => tracing::warn!(
+                "veh pool: {count} allocs for a still-linked owner node this run, the first {LINKED_FULL} said in \
+                 full: {then} (LARP_VEH_FREELIST_GUARD)"
+            ),
+            Line::Quiet => {}
         }
         if !DUMPED_LINKED.swap(true, Ordering::Relaxed) {
             // SAFETY: as above.
@@ -558,7 +807,7 @@ extern "system" fn last_fit_alloc(owner: u64, size: u64) -> u64 {
 /// Detours the pool's two allocs and its free in the image at `base`, if a
 /// switch is on and it is a build we have them for. Call before the title
 /// runs.
-pub fn install(blake3_hex: &str, base: usize) {
+pub fn install(blake3_hex: &str, base: usize, image_size: usize) {
     let guard = on(std::env::var("LARP_VEH_FREELIST_GUARD").ok().as_deref());
     let realloc_free = on(std::env::var("LARP_VEH_REALLOC_FREE").ok().as_deref());
     if !guard && !realloc_free {
@@ -573,6 +822,9 @@ pub fn install(blake3_hex: &str, base: usize) {
     };
     let _ = PLACES.set(Places {
         base,
+        image_size,
+        records: v.records,
+        record_count: v.record_count,
         count: v.count,
         table: v.table,
         first_free: v.first_free,
@@ -982,6 +1234,143 @@ mod tests {
         // A neighbour past the table.
         m.n(1).addr_next = 90;
         assert_eq!(m.check(|p| free_walk(p, 1)), Walk::Off { index: 90, after: Some(1) });
+    }
+
+    #[test]
+    fn a_found_block_with_a_link_past_the_table_is_refused() {
+        // Owners 0..7, free-block nodes 8..16, head 17, sentinel 18: one
+        // free block, node 8, of 1000.
+        let fresh = || Model::new(4, 1000);
+        let m = fresh();
+        for size in [10, 1000] {
+            assert_eq!(m.check(|p| first_fit(p, size)), Walk::Ends);
+            assert_eq!(m.check(|p| last_fit(p, size)), Walk::Ends);
+        }
+        // First fit links the owner in before the block: its addr_prev,
+        // always.
+        let mut m = fresh();
+        m.n(8).addr_prev = NONE;
+        assert_eq!(m.check(|p| first_fit(p, 10)), Walk::Off { index: NONE, after: Some(8) });
+        assert_eq!(m.check(|p| first_fit(p, 1000)), Walk::Off { index: NONE, after: Some(8) });
+        // Last fit takes it only on an exact fit.
+        assert_eq!(m.check(|p| last_fit(p, 10)), Walk::Ends);
+        assert_eq!(m.check(|p| last_fit(p, 1000)), Walk::Off { index: NONE, after: Some(8) });
+        // Last fit links the owner in after the block: its addr_next,
+        // always; first fit only on an exact fit.
+        let mut m = fresh();
+        m.n(8).addr_next = 40;
+        assert_eq!(m.check(|p| last_fit(p, 10)), Walk::Off { index: 40, after: Some(8) });
+        assert_eq!(m.check(|p| first_fit(p, 10)), Walk::Ends);
+        assert_eq!(m.check(|p| first_fit(p, 1000)), Walk::Off { index: 40, after: Some(8) });
+        // The free links: only an exact fit takes the block out.
+        for free_link in [true, false] {
+            let mut m = fresh();
+            if free_link {
+                m.n(8).free_prev = 0x8000;
+            } else {
+                m.n(8).free_next = 0x8000;
+            }
+            assert_eq!(m.check(|p| first_fit(p, 10)), Walk::Ends);
+            assert_eq!(m.check(|p| last_fit(p, 10)), Walk::Ends);
+            assert_eq!(m.check(|p| first_fit(p, 1000)), Walk::Off { index: 0x8000, after: Some(8) });
+            assert_eq!(m.check(|p| last_fit(p, 1000)), Walk::Off { index: 0x8000, after: Some(8) });
+        }
+        // The log line names the block.
+        let mut m = fresh();
+        m.n(8).addr_prev = NONE;
+        let text = m.check(|p| describe(p, &first_fit(p, 10)));
+        assert!(text.contains("it would read node - (of 19) after node 8: offset=0 size=1000"), "{text}");
+    }
+
+    #[test]
+    fn a_free_between_two_free_blocks_checks_the_next_ones_links() {
+        // Owners 0, 1, 2 in address order, then 1 freed: head, 0, 9 (free),
+        // 2, 8 (free), sentinel. Owner 2 has a free block on both sides.
+        let mut m = Model::new(4, 1000);
+        for o in 0..3 {
+            m.alloc(o, 100).unwrap();
+        }
+        m.free(1).unwrap();
+        assert!(m.sound());
+        assert_eq!((m.nodes[2].addr_prev, m.nodes[2].addr_next), (9, 8));
+        assert_eq!(m.check(|p| free_walk(p, 2)), Walk::Ends);
+        let sound = m.nodes.clone();
+        m.n(8).free_next = NONE;
+        assert_eq!(m.check(|p| free_walk(p, 2)), Walk::Off { index: NONE, after: Some(8) });
+        // Owner 0 merges with one block only: the next block's links are
+        // not used.
+        assert_eq!(m.check(|p| free_walk(p, 0)), Walk::Ends);
+        m.nodes.clone_from(&sound);
+        m.n(8).addr_next = 50;
+        assert_eq!(m.check(|p| free_walk(p, 2)), Walk::Off { index: 50, after: Some(8) });
+        m.nodes.clone_from(&sound);
+        m.free(2).unwrap();
+        assert!(m.sound());
+    }
+
+    #[test]
+    fn a_free_with_no_unused_free_block_node_is_refused() {
+        // Owners 0, 1, 2 in address order: owner 1 needs an unused
+        // free-block node (9 now).
+        let mut m = Model::new(4, 1000);
+        for o in 0..3 {
+            m.alloc(o, 100).unwrap();
+        }
+        assert_eq!(m.check(spare), 9);
+        assert_eq!(m.check(|p| free_walk(p, 1)), Walk::Ends);
+        // Every free-block node in use: the search stops on the head.
+        for i in 9..17 {
+            m.n(i).size = 1;
+        }
+        let (head, count) = (m.head, m.nodes.len() as u16);
+        assert_eq!(m.check(|p| free_walk(p, 1)), Walk::NoSpare { at: head });
+        let text = m.check(|p| describe(p, &free_walk(p, 1)));
+        assert!(text.contains("stops on node 17 (of 19), the head, where the title stops on an int3"), "{text}");
+        // Owners next to a free block merge and need none.
+        assert_eq!(m.check(|p| free_walk(p, 2)), Walk::Ends);
+        // Head and sentinel of a size too: past the table.
+        m.n(head).size = 1;
+        let sentinel = m.sentinel;
+        m.n(sentinel).size = 1;
+        assert_eq!(m.check(|p| free_walk(p, 1)), Walk::NoSpare { at: count });
+        m.n(sentinel).size = 0;
+        assert_eq!(m.check(|p| free_walk(p, 1)), Walk::NoSpare { at: sentinel });
+    }
+
+    #[test]
+    fn the_still_linked_line_is_full_twenty_times_then_counted() {
+        let full = (1..=1000).filter(|&c| linked_line(c) == Line::Full).count();
+        assert_eq!(full, 20);
+        assert_eq!(linked_line(0), Line::Quiet);
+        assert_eq!(linked_line(1), Line::Full);
+        assert_eq!(linked_line(20), Line::Full);
+        assert_eq!(linked_line(21), Line::Quiet);
+        assert_eq!(linked_line(31), Line::Quiet);
+        assert_eq!(linked_line(32), Line::Count);
+        assert_eq!(linked_line(64), Line::Count);
+        assert_eq!(linked_line(100), Line::Quiet);
+    }
+
+    #[test]
+    fn the_record_of_a_node() {
+        assert_eq!(record_of(0, 1400), Some((0, false)));
+        assert_eq!(record_of(0x459, 1400), Some((0x459, false)));
+        assert_eq!(record_of(1400, 1400), Some((0, true)));
+        assert_eq!(record_of(2799, 1400), Some((1399, true)));
+        assert_eq!(record_of(2800, 1400), None);
+        assert_eq!(record_of(5, 0), None);
+        let mut bytes = [0u8; RECORD];
+        bytes[0..2].copy_from_slice(&0x459u16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&(0x459u16 + 1400).to_le_bytes());
+        bytes[12..14].copy_from_slice(&0x81u16.to_le_bytes());
+        bytes[14..16].copy_from_slice(&7u16.to_le_bytes());
+        bytes[24] = 2;
+        bytes[36..40].copy_from_slice(&3u32.to_le_bytes());
+        let r = Record::read(&bytes);
+        assert_eq!(r, Record { nodes: [0x459, 0x459 + 1400], sizes: [0x81, 7], refs: 2, handles: 3 });
+        assert_eq!(r.text(0x459, false), "record 1113 (first buffer): nodes 1113/2513 sizes 129/7 refs 2 handles 3");
+        assert_eq!(chain_text(&[0xBC_0576, 0xBC_03B5]), "title+0xbc0576 < title+0xbc03b5");
+        assert_eq!(chain_text(&[]), "none");
     }
 
     #[test]

@@ -1155,6 +1155,13 @@ pub struct VehFreeList {
     /// The pool's globals as one block (a dump's header): its offset and length.
     pub header: usize,
     pub header_len: usize,
+    /// Offsets in the image of the records' table (a pointer to 48-byte
+    /// records: +0 / +2 the two owner nodes, +12 / +14 the two buffers'
+    /// sizes (u16), +24 the reference count (u8), +36 the count of entity
+    /// handles (u32)) and of the record count `E` (u32): record `i` owns
+    /// nodes `i` and `i + E` (the pool's set-up, title 0x140CC4450).
+    pub records: usize,
+    pub record_count: usize,
 }
 
 /// The audio mixer's lock leak, and the title's mode without an audio
@@ -2048,6 +2055,8 @@ const HOOKS: &[Hooks] = &[Hooks {
         sentinel: 0x908_F032,
         header: 0x908_F018,
         header_len: 0x30,
+        records: 0x908_EFF0,
+        record_count: 0x908_F040,
     }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
