@@ -762,7 +762,9 @@ thread_local! {
 /// in front of a region that reads lanes and has any loop): for a console wave64 compute
 /// program that the guard leaves at 64 lanes on a host of 32-lane waves, which refuses its
 /// pipeline, so the program would not run at all ([`without_stall_guard`]). A skip in front
-/// of a loop that provably never ends for a wave with no lane is kept either way.
+/// of a loop that provably never ends for a wave with no lane is kept either way. The guard
+/// is only on with the water fix ([`crate::water_fix`]). From upstream larp 101e63b and
+/// 5cb4487.
 pub(crate) fn stall_guard_off() -> bool {
     STALL_GUARD_OFF.get()
 }
@@ -2228,6 +2230,22 @@ mod tests {
         for deep in [false, true] {
             assert!(skips_left_out(&p, deep, true).is_none(), "deep {deep}");
         }
+    }
+
+    /// Upstream 5cb4487: the wave64 retry leaves out only the cautious half of the guard; a
+    /// skip over a loop that provably never ends for an empty wave stays kept.
+    #[test]
+    fn the_wave64_retry_keeps_a_skip_over_a_provable_stall() {
+        let p = skip_over_stall();
+        let (kept, wide) = without_stall_guard(|| {
+            assert!(stall_guard_off());
+            [false, true].map(|deep| skips_left_out(&p, deep, true).is_none())
+        });
+        assert_eq!(kept, [true, true]);
+        assert!(!wide);
+        assert!(!stall_guard_off());
+        let ((), wide) = without_stall_guard(note_still_wide);
+        assert!(wide);
     }
 
     #[test]
