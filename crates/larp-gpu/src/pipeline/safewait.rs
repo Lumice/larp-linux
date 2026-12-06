@@ -24,6 +24,9 @@
 //! - more than [`Limits::max_pending`] pipelines not made yet were asked
 //!   for in the frame (a load's burst), and for [`Limits::hold_frames`]
 //!   frames after;
+//! - the limit already skipped one of its draws ([`Keep::SkippedOnce`],
+//!   from upstream c048b3a: a one-time draw no rule here knows is lost
+//!   once per pipeline at most);
 //! - within [`Limits::hold_frames`] frames after the world starts (the
 //!   title's render phases are built, `super::make::wait_until_all_made`) or
 //!   after a load (the first game tick after [`LOAD_GAP`] frames with none:
@@ -101,11 +104,23 @@ pub(super) enum Keep {
     AfterWorldStart,
     AfterLoad,
     AfterQuiet,
+    /// The limit already skipped a draw of this pipeline once (upstream
+    /// c048b3a, #335): its next draws wait in full, so a one-time draw no
+    /// rule above knows is lost at most once per pipeline, not every time.
+    SkippedOnce,
 }
 
 impl Keep {
-    pub(super) const ALL: [Keep; 7] =
-        [Keep::Named, Keep::Hash, Keep::WritesUav, Keep::Burst, Keep::AfterWorldStart, Keep::AfterLoad, Keep::AfterQuiet];
+    pub(super) const ALL: [Keep; 8] = [
+        Keep::Named,
+        Keep::Hash,
+        Keep::WritesUav,
+        Keep::Burst,
+        Keep::AfterWorldStart,
+        Keep::AfterLoad,
+        Keep::AfterQuiet,
+        Keep::SkippedOnce,
+    ];
 
     pub(super) fn text(self) -> &'static str {
         match self {
@@ -116,6 +131,7 @@ impl Keep {
             Keep::AfterWorldStart => "after the world's start",
             Keep::AfterLoad => "after a load",
             Keep::AfterQuiet => "after frames with few pipelines",
+            Keep::SkippedOnce => "skipped once already",
         }
     }
 
@@ -157,6 +173,8 @@ pub(super) const NEVER_SKIP_NAMES: &[&str] = &[
     "PS_OctaOrtho",
     // The decoration (skin) bake, all variants (also lasting, `super::make::Pending::lasting`).
     "PS_BakeDecorations_",
+    // The decoration blends, all variants (two hashes also lasting; upstream #335).
+    "PS_DecorationBlend_",
     // The lighting look-up tables, drawn once as the world's first frame
     // begins (the shader file e4d137db: its full-screen vertex shader and
     // every table). Skipped in play-20261205-192550, -195104 and -203012
@@ -627,6 +645,20 @@ mod tests {
         uav.sort_by(|a, b| b.1.cmp(&a.1));
         println!("pixel shaders that write UAVs, by pipelines ({} names): {:?}", uav.len(), &uav[..uav.len().min(60)]);
         println!("named: {named_names:?}");
+    }
+
+    /// Upstream c048b3a (#335): a pipeline the limit skipped once is kept
+    /// from then on, whatever the holds say; the decoration blends are kept
+    /// by name, and the one-time look-up tables are lasting (never limited).
+    #[test]
+    fn skipped_once_and_upstream_335_passes_are_kept() {
+        let holds = Holds::new();
+        assert_eq!(never_skip(&holds, &LIMITS, 5000, false, 0, None), None);
+        assert_eq!(never_skip(&holds, &LIMITS, 5000, false, 0, Some(Keep::SkippedOnce)), Some(Keep::SkippedOnce));
+        assert!(named("PS_DecorationBlend_0010_b1e4d949_Wrapped"));
+        for lut in ["a467d848ace5810d", "8992ac65c3b6b5eb", "f9b6e2728e0628b0", "1b86ffadd1d70850", "fcee612943c008e0"] {
+            assert!(crate::draw::BAKE_PIXEL_SHADERS.contains(&lut), "{lut}");
+        }
     }
 
     #[test]

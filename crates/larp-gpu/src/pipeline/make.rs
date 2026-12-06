@@ -565,8 +565,17 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let kept = limits.and_then(|limits| {
             let first_in_frame = p.pending_frame.swap(frame, Ordering::Relaxed) != frame;
             let fixed = p.never_skip();
-            let kept =
-                super::safewait::never_skip(&HOLDS, limits, frame, first_in_frame, waiting(), fixed.map(|f| f.0));
+            // A pipeline the limit already skipped a draw of waits in full
+            // from then on (upstream c048b3a, #335).
+            let once = (p.skipped.load(Ordering::Relaxed) > 0).then_some(super::safewait::Keep::SkippedOnce);
+            let kept = super::safewait::never_skip(
+                &HOLDS,
+                limits,
+                frame,
+                first_in_frame,
+                waiting(),
+                fixed.map(|f| f.0).or(once),
+            );
             if let Some(why) = kept {
                 super::pipelog::never_skipped(&p.key, p.kind(), why, fixed.map(|f| f.1.as_str()));
             }
