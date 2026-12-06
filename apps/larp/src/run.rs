@@ -264,6 +264,9 @@ pub fn run(
     // The frame task graph's batch contexts: their count at boot and in use every 5 s
     // (LARP_JOBPOOL_LOG, on unless 0), opt-in more of them (LARP_JOBPOOL_SCALE).
     crate::jobpool::install(&hash, image.base());
+    // Opt-in (LARP_VEH_FREELIST_GUARD / LARP_VEH_REALLOC_FREE): the vehicle buffer pool's list walks
+    // capped at its node count, and an alloc for a still-linked owner freed first.
+    crate::vehfree::install(&hash, image.base());
     // The memory line every 30 s: whose memory grows (LARP_MEM_LOG, on unless 0).
     crate::memdiag::install();
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

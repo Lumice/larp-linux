@@ -1117,6 +1117,46 @@ pub struct Speech {
     pub prepare_with_dsp: Function,
 }
 
+/// The vehicles' two-layer GPU buffer pool ("standard_vehicle_2lyr_compute",
+/// `apps/larp` `vehfree.rs`): one table of 20-byte nodes, `{u16 addr_next,
+/// u16 addr_prev, u16 free_next, u16 free_prev, u32 offset, u32 size, u16, pad}`,
+/// set up by `sub_145BA9270(records, arena)` with `4 * records + 3` nodes:
+/// owner nodes (two per record, the record's layers) below `first_free`,
+/// free-block nodes from it, the lists' head at `count - 2` and their
+/// sentinel at `count - 1`. Every writer takes the title lock at
+/// title+0x76B8E70 (the allocs `sub_140BC0530` / `sub_140BC0670`, the
+/// frees `sub_140BC04D0` / `sub_140BC05B0` / `sub_140AD4FE0`).
+#[derive(Debug, Clone, Copy)]
+pub struct VehFreeList {
+    /// `sub_142626830(owner, size) -> found`: first fit, walking the free
+    /// list forward from the head (`free_next`) until a block holds `size`
+    /// or the sentinel; returns 0 for no room (its caller,
+    /// `sub_140BC0530`, tries twice and leaves the record without the
+    /// buffer). Its only way out of the walk besides those two: none.
+    pub first_fit: Function,
+    /// `sub_142626930(owner, size) -> found`: the twin, last fit from the
+    /// sentinel backward (`free_prev`) to the head; 0 for no room (its
+    /// caller `sub_140BC0670` tries twice too).
+    pub last_fit: Function,
+    /// `sub_140AD5100(owner)`: frees an owner node. With neither address
+    /// neighbour free it takes an unused free-block node and walks the
+    /// address list backward (`addr_prev`) past owner nodes to the
+    /// previous free block or the head, to link the new block in after it.
+    /// Its callers ignore what it returns.
+    pub free: Function,
+    /// Offsets in the image of the pool's globals: the node count (u32),
+    /// the table (a pointer), the first free-block node, the head and the
+    /// sentinel (u16 each).
+    pub count: usize,
+    pub table: usize,
+    pub first_free: usize,
+    pub head: usize,
+    pub sentinel: usize,
+    /// The pool's globals as one block (a dump's header): its offset and length.
+    pub header: usize,
+    pub header_len: usize,
+}
+
 /// The audio mixer's lock leak, and the title's mode without an audio
 /// output (`apps/larp` `hooks.rs` `audio_mix_unlock`).
 ///
@@ -1298,6 +1338,7 @@ pub struct Hooks {
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
+    pub veh_free_list: Option<VehFreeList>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub first_person: Option<FirstPerson>,
     pub job_pool: Option<JobPool>,
@@ -1993,6 +2034,20 @@ const HOOKS: &[Hooks] = &[Hooks {
         count_at: 0xC,
         in_use_at: 0x10,
         element_size: 0x9660,
+    }),
+    veh_free_list: Some(VehFreeList {
+        // push rsi; sub rsp, 20h (both walks).
+        first_fit: Function { rva: 0x262_6830, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        last_fit: Function { rva: 0x262_6930, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        // push r15, r14, r13.
+        free: Function { rva: 0xAD_5100, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        count: 0x908_F01C,
+        table: 0x908_F020,
+        first_free: 0x908_F02E,
+        head: 0x908_F030,
+        sentinel: 0x908_F032,
+        header: 0x908_F018,
+        header_len: 0x30,
     }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
