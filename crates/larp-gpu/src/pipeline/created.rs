@@ -510,9 +510,20 @@ pub(crate) fn quads() -> HashSet<String> {
 /// a set (`drawn`).
 pub(crate) fn drawn_in_order() -> Vec<String> {
     let Some(dir) = super::blobs::dir() else { return Vec::new() };
-    let listed = std::fs::read_to_string(dir.join(DRAWN_FILE)).unwrap_or_default();
+    drawn_lines(&std::fs::read_to_string(dir.join(DRAWN_FILE)).unwrap_or_default())
+}
+
+/// [`drawn_in_order`] of the file's text: its keys in order, each once; a
+/// line cut short by a kill (not a whole key, `make::key_of`'s 32 hex
+/// digits) is left out.
+fn drawn_lines(text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    listed.lines().map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_owned).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.len() == 32 && l.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|l| seen.insert(*l))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn read_key_file(dir: &Path, file: &str) -> HashSet<String> {
@@ -683,6 +694,15 @@ mod retry_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_keys_are_read_in_order_once_and_torn_lines_left_out() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let text = format!("{a}\n{b}\n{a}\n\n0123\n{b}x\n");
+        assert_eq!(drawn_lines(&text), vec![a.to_owned(), b.to_owned()]);
+        assert!(drawn_lines("").is_empty());
+    }
 
     #[test]
     fn visiting_recipes_stops_at_the_start_of_a_bad_record() {
