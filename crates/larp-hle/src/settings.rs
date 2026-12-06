@@ -29,7 +29,10 @@ use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, GAMMA_KEY, Kind, SETTINGS, Setting, Target, When, pc_gamma_target, pc_gamma_value, size, size_of,
+    title_gamma,
+};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
@@ -57,6 +60,10 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
+    /// What the option's default puts in where the title's own would be
+    /// taken: `LARP_PC_GAMMA`'s value for `gamma` while the title holds its
+    /// default ([`pc_gamma`]); `None` for every other option.
+    pc_default: Option<f64>,
 }
 
 impl Opt {
@@ -66,6 +73,7 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or(self.pc_default)
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -98,6 +106,7 @@ impl Opt {
             None if self.def.key == "taa" && larp_gpu::dlss::external_active() && !keep_game_taa() => {
                 "default (0)".to_owned()
             }
+            None if let Some(v) = self.pc_default => format!("PC monitor ({})", self.number(v)),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -157,6 +166,8 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// `LARP_PC_GAMMA`'s target gamma, if it is on ([`pc_gamma`]).
+    pc_gamma: Option<f32>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -580,6 +591,7 @@ pub fn load(path: PathBuf) {
             queued: None,
             title: None,
             env: env(def),
+            pc_default: None,
         })
         .collect();
     for line in file.strays() {
@@ -652,6 +664,7 @@ pub fn load(path: PathBuf) {
             format!("; fixed by the environment: {}", fixed.join(", "))
         }
     );
+    let pc_gamma = pc_gamma_switch(&opts, &path);
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
         if let Some(value) = o.written() {
             let (width, height) = size_of(value);
@@ -672,6 +685,7 @@ pub fn load(path: PathBuf) {
         manager: None,
         live: false,
         applied: false,
+        pc_gamma,
     });
 }
 
@@ -769,6 +783,74 @@ mod count {
              change); a change of ours waiting now: {}",
             if queued { "yes" } else { "no" }
         );
+    }
+}
+
+/// `LARP_PC_GAMMA` (`larp_game::settings::pc_gamma_target`): its target
+/// gamma, said in the log with what it does given `opts`' `gamma` (read from
+/// the file at `path` and the environment).
+fn pc_gamma_switch(opts: &[Opt], path: &Path) -> Option<f32> {
+    let text = std::env::var("LARP_PC_GAMMA").ok();
+    let target = pc_gamma_target(text.as_deref());
+    let (Some(target), Some(o)) = (target, opts.iter().find(|o| o.def.key == GAMMA_KEY)) else {
+        if text.as_deref().is_some_and(|t| !t.trim().is_empty() && !matches!(t.trim(), "0" | "off" | "false" | "no")) {
+            tracing::warn!("settings: LARP_PC_GAMMA={} is not 1/on or a gamma from 1.6 to 3.2, not used", text.unwrap_or_default());
+        }
+        return None;
+    };
+    let value = larp_game::settings::gamma_value_for(target);
+    let chosen = match (&o.env, o.running) {
+        (Some((t, _)), _) => Some(format!("{t} from {}", o.def.env.unwrap_or_default())),
+        (None, Some(i)) => Some(format!("{} from {}", o.def.choices[i].text, path.display())),
+        (None, None) => None,
+    };
+    match chosen {
+        Some(c) => println!(
+            "gamma          LARP_PC_GAMMA (a PC monitor's {target}) does nothing this run: gamma is set to {c} \
+             (F10 Gamma), which is used as it is; set it to default for the switch"
+        ),
+        None => println!(
+            "gamma          LARP_PC_GAMMA: while gamma is at default (F10 Gamma) and the title holds its own \
+             value 15 (encoded for {:.2}, a TV's), {value} is put in (encoded for {:.2}, for a monitor of {target})",
+            title_gamma(15),
+            title_gamma(value)
+        ),
+    }
+    Some(target)
+}
+
+/// At an apply, for the `gamma` option `o` whose block holds `was`: what its
+/// default puts in under `LARP_PC_GAMMA` (`target`). Only while no value of
+/// ours is chosen (file, menu or environment): the title's default 15 is
+/// replaced by the target's value; a value the block holds that is neither
+/// that default nor ours (one chosen in the title) is left as it is.
+fn pc_gamma(o: &mut Opt, target: Option<f32>, was: f64) {
+    if target.is_none() || o.env.is_some() || o.running.is_some() {
+        return;
+    }
+    if o.pc_default.is_some_and(|ours| (ours - was).abs() < 1e-4) {
+        // The block holds what we put in before.
+        return;
+    }
+    let (before, seen) = (o.pc_default, o.title);
+    o.pc_default = pc_gamma_value(target, was);
+    o.title = Some(was);
+    if o.pc_default != before || seen.is_none_or(|t| (t - was).abs() > 1e-4) {
+        match o.pc_default {
+            Some(v) => println!(
+                "gamma          the title's gamma {} (encoded for {:.2}) made {} (encoded for {:.2}) by LARP_PC_GAMMA",
+                o.number(was),
+                title_gamma(was as u32),
+                o.number(v),
+                title_gamma(v as u32)
+            ),
+            None => println!(
+                "gamma          the title holds gamma {} (encoded for {:.2}), not its default: left as it is \
+                 (LARP_PC_GAMMA changes only the default)",
+                o.number(was),
+                title_gamma(was as u32)
+            ),
+        }
     }
 }
 
@@ -897,12 +979,16 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let external_upscaler = larp_gpu::dlss::external_active();
     let keep_taa = keep_game_taa();
+    let pc_target = s.pc_gamma;
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        if o.def.key == GAMMA_KEY {
+            pc_gamma(o, pc_target, was);
+        }
         match effective_block_value(o.def.key, o.written(), external_upscaler, keep_taa) {
             None => o.title = Some(was),
             Some(v) => {
@@ -1009,7 +1095,7 @@ pub unsafe fn asking(manager: usize) {
         if o.def.target.in_block()
             && let Some(v) = effective_block_value(
                 o.def.key,
-                pick.map(|i| o.def.choices[i].value),
+                pick.map(|i| o.def.choices[i].value).or(o.pc_default),
                 external_upscaler,
                 keep_taa,
             )

@@ -862,12 +862,13 @@ mod tests {
             file: super::super::file::File::parse(&super::super::file::default_text()),
             opts: SETTINGS
                 .iter()
-                .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None, pc_default: None })
                 .collect(),
             menu: Default::default(),
             manager: None,
             live: false,
             applied: false,
+            pc_gamma: None,
         };
         let gamma = SETTINGS.iter().position(|d| d.key == "gamma").unwrap();
         let choice = SETTINGS[gamma].choices[0].text;

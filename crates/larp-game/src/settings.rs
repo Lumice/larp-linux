@@ -494,13 +494,14 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
-        key: "gamma",
+        key: GAMMA_KEY,
         page: Page::Picture,
         label: "Gamma",
-        about: "The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).",
+        about: "The display gamma the picture is encoded for: 2.4 (a TV's) at the title's default of 15, value x 0.0533 + 1.6; lower is darker. 11 (2.19) suits a PC monitor.",
         // graphics.gamma: frame_render_settings_init_q at the renderer's
         // start, and frame_settings_listener_gamma_q, a listener of the
-        // settings manager's, at every apply that changes it.
+        // settings manager's, at every apply that changes it ([`title_gamma`]).
+        // `LARP_PC_GAMMA` changes what its default puts in ([`pc_gamma_value`]).
         target: field(0x490, Kind::U32),
         choices: &[
             c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("5", 5.0), c("6", 6.0), c("7", 7.0),
@@ -605,3 +606,115 @@ pub const SETTINGS: &[Setting] = &[
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
+
+/// The `gamma` option's key ([`SETTINGS`]).
+pub const GAMMA_KEY: &str = "gamma";
+
+/// The title's own value of `graphics.gamma` (its console default), which
+/// [`title_gamma`] makes 2.4.
+pub const TITLE_GAMMA_DEFAULT: u32 = 15;
+
+/// The display gamma the title encodes its picture for at a value of
+/// `graphics.gamma`: value x 0.05333334 + 1.6 (0 is 1.6, 15 is 2.4, 30 is
+/// 3.2). Read in the title: `frame_settings_listener_gamma_q` (title
+/// +0x25F3140) keeps this in a global (title +0x693A05C) at every apply
+/// that changes the field, and its readers take 1 / gamma into the
+/// post-processing's constants (title +0x162F068, offset 0x44 of the
+/// block it fills; and title +0x4FD1BFF): the picture is encoded as
+/// linear^(1 / gamma). So a higher value gives a brighter picture below
+/// white, and the default of 15 is made for a television's 2.4 (BT.1886).
+pub fn title_gamma(value: u32) -> f32 {
+    value as f32 * 0.053_333_34 + 1.6
+}
+
+/// The highest value the menu offers for `graphics.gamma`.
+pub const GAMMA_VALUE_MAX: u32 = 30;
+
+/// The value of `graphics.gamma` whose [`title_gamma`] is nearest `gamma`
+/// (0 to [`GAMMA_VALUE_MAX`]); 11 (2.19) for a PC monitor's 2.2.
+pub fn gamma_value_for(gamma: f32) -> u32 {
+    (0..=GAMMA_VALUE_MAX)
+        .min_by(|&a, &b| (title_gamma(a) - gamma).abs().total_cmp(&(title_gamma(b) - gamma).abs()))
+        .unwrap_or(TITLE_GAMMA_DEFAULT)
+}
+
+/// A PC monitor's display gamma (sRGB is close to a 2.2 power).
+pub const PC_MONITOR_GAMMA: f32 = 2.2;
+
+/// `LARP_PC_GAMMA`'s value: the display gamma to encode for in place of
+/// the title's default, while the `gamma` option is at default and the
+/// title holds its own [`TITLE_GAMMA_DEFAULT`]. `1`, `on`, `true` or `yes`:
+/// [`PC_MONITOR_GAMMA`]; a number from 1.6 to 3.2 (such as `2.2`): that
+/// gamma. `None` (off) for no value, `0`, `off`, or anything else.
+pub fn pc_gamma_target(value: Option<&str>) -> Option<f32> {
+    let v = value?.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "1" | "on" | "true" | "yes" => Some(PC_MONITOR_GAMMA),
+        _ => v.parse::<f32>().ok().filter(|g| (1.6..=3.2).contains(g)),
+    }
+}
+
+/// What `LARP_PC_GAMMA` (`target`, [`pc_gamma_target`]) puts in the title's
+/// `graphics.gamma` in place of `title_value`, the title's own: the value
+/// nearest the target, and only where the title holds its default (a
+/// value someone chose is never changed). `None`: nothing is put in.
+pub fn pc_gamma_value(target: Option<f32>, title_value: f64) -> Option<f64> {
+    let target = target?;
+    if (title_value - f64::from(TITLE_GAMMA_DEFAULT)).abs() > 1e-4 {
+        return None;
+    }
+    let value = gamma_value_for(target);
+    (value != TITLE_GAMMA_DEFAULT).then_some(f64::from(value))
+}
+
+#[cfg(test)]
+mod gamma_tests {
+    use super::*;
+
+    #[test]
+    fn title_curve() {
+        assert!((title_gamma(0) - 1.6).abs() < 1e-5);
+        assert!((title_gamma(15) - 2.4).abs() < 1e-5);
+        assert!((title_gamma(30) - 3.2).abs() < 1e-5);
+        assert!((title_gamma(11) - 2.18667).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nearest_value() {
+        assert_eq!(gamma_value_for(2.2), 11);
+        assert_eq!(gamma_value_for(2.4), 15);
+        assert_eq!(gamma_value_for(1.0), 0);
+        assert_eq!(gamma_value_for(9.0), GAMMA_VALUE_MAX);
+        // Encoded for 2.19, shown at 2.2: linear^(2.2 / 2.187), within 1 %.
+        assert!((PC_MONITOR_GAMMA / title_gamma(gamma_value_for(PC_MONITOR_GAMMA)) - 1.0).abs() < 0.01);
+        // The default shown at 2.2: linear^0.917, the lifted shadows.
+        assert!((PC_MONITOR_GAMMA / title_gamma(TITLE_GAMMA_DEFAULT) - 0.9167).abs() < 1e-3);
+    }
+
+    #[test]
+    fn switch_values() {
+        assert_eq!(pc_gamma_target(None), None);
+        assert_eq!(pc_gamma_target(Some("")), None);
+        assert_eq!(pc_gamma_target(Some("0")), None);
+        assert_eq!(pc_gamma_target(Some("off")), None);
+        assert_eq!(pc_gamma_target(Some("1")), Some(PC_MONITOR_GAMMA));
+        assert_eq!(pc_gamma_target(Some(" On ")), Some(PC_MONITOR_GAMMA));
+        assert_eq!(pc_gamma_target(Some("2.2")), Some(2.2));
+        assert_eq!(pc_gamma_target(Some("2.3")), Some(2.3));
+        assert_eq!(pc_gamma_target(Some("5")), None);
+    }
+
+    #[test]
+    fn only_the_title_default_is_replaced() {
+        let pc = pc_gamma_target(Some("1"));
+        assert_eq!(pc_gamma_value(pc, 15.0), Some(11.0));
+        // A value chosen in the title (or anywhere) is kept.
+        assert_eq!(pc_gamma_value(pc, 12.0), None);
+        assert_eq!(pc_gamma_value(pc, 11.0), None);
+        // Off.
+        assert_eq!(pc_gamma_value(None, 15.0), None);
+        // A target that is the title's own gamma changes nothing.
+        assert_eq!(pc_gamma_value(Some(2.4), 15.0), None);
+        assert_eq!(pc_gamma_value(Some(2.3), 15.0), Some(13.0));
+    }
+}
