@@ -921,8 +921,11 @@ pub(super) enum Mode {
 }
 
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
-    let Some(val) = raw.map(str::trim) else {
-        return Mode::Auto;
+    // Unset or empty: off on our Linux line (upstream: auto), so no HID scan
+    // thread runs and the prompts are not switched by a connected pad. The
+    // pads come from SDL first anyway (`gameinput::host`).
+    let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Mode::Off;
     };
     if val == "0"
         || val.eq_ignore_ascii_case("off")
@@ -2158,7 +2161,9 @@ mod tests {
         assert_eq!(parse_trigger_setting(Some("2 ")), TriggerSetting::Test);
         assert_eq!(parse_trigger_setting(Some(" 3 ")), TriggerSetting::Demo);
 
-        assert_eq!(parse_dualsense_mode(None), Mode::Auto);
+        assert_eq!(parse_dualsense_mode(None), Mode::Off);
+        assert_eq!(parse_dualsense_mode(Some(" ")), Mode::Off);
+        assert_eq!(parse_dualsense_mode(Some("auto")), Mode::Auto);
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);

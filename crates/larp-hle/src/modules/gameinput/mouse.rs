@@ -1,4 +1,6 @@
 //! Full Mouse & Keyboard support for `larp` (`LARP_CONTROLS=auto|mnk|pad`).
+//! On our Linux line it is off unless `LARP_MOUSE=1` ([`switched_on`]), and
+//! `controls.ini` is first looked for beside `settings.ini` in the data dir.
 //!
 //! - Raw Input (`WM_INPUT`) mouse look mapped smoothly to the right analog stick
 //! - Mouse buttons: LMB = Right Trigger (Shoot/Gas), RMB = Left Trigger (Aim/Brake),
@@ -30,9 +32,21 @@ pub enum ControlsMode {
     Pad,
 }
 
+/// `LARP_MOUSE=1`: keyboard + mouse on (then `LARP_CONTROLS` as upstream).
+/// Anything else, or unset: off on our Linux line (upstream: on by
+/// default), the input path as before the keyboard + mouse port: pads, and
+/// the keyboard's stand-in pad until a host pad is used.
+pub fn switched_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_MOUSE").is_ok_and(|v| v.trim() == "1"))
+}
+
 pub fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
+        if !switched_on() {
+            return ControlsMode::Pad;
+        }
         let v = std::env::var("LARP_CONTROLS")
             .or_else(|_| std::env::var("DARNER_CONTROLS"))
             .unwrap_or_default()
@@ -751,12 +765,25 @@ struct LiveStore {
     profile: Profile,
 }
 
+/// `<LARP_DATA_DIR>/<title id>/controls.ini`, beside the layer's
+/// `settings.ini` (`crate::runtime::Title::settings_file`): the sandbox can
+/// write there and it outlives the run. `None` before the title's storage
+/// is known.
+fn data_dir_file() -> Option<PathBuf> {
+    let settings = crate::runtime::title().settings_file();
+    settings.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+    Some(settings.with_file_name("controls.ini"))
+}
+
 fn default_controls_save_path() -> PathBuf {
     if let Ok(explicit) = std::env::var("LARP_CONTROLS_INI") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
+    }
+    if let Some(beside_settings) = data_dir_file() {
+        return beside_settings;
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin) = exe.parent() {
@@ -1001,6 +1028,8 @@ fn store() -> &'static Mutex<LiveStore> {
                 candidates.push(PathBuf::from(trimmed));
             }
         }
+        // Ours: beside `settings.ini` in the data dir first.
+        candidates.extend(data_dir_file());
         if let Ok(exe) = std::env::current_exe() {
             if let Some(root) = exe.parent().and_then(|p| p.parent()) {
                 candidates.push(root.join("controls.ini"));
@@ -1233,7 +1262,7 @@ pub(crate) fn live_enabled() -> bool {
 
 pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
     if controls_mode() == ControlsMode::Pad {
-        return Err("fixed by LARP_CONTROLS=pad".to_owned());
+        return Err("fixed by LARP_CONTROLS=pad, or LARP_MOUSE unset (keyboard + mouse off on this build)".to_owned());
     }
     mutate_and_save(|s| {
         s.enabled = on;
