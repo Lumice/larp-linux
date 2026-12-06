@@ -511,6 +511,12 @@ struct Views {
     /// ([`Views::entry`]). A placed view that no longer fits in a record
     /// becomes one of these, and nothing else ever frees it.
     ownerless: std::collections::VecDeque<(u32, u32)>,
+    /// By entry: written again since it was last at the front of
+    /// [`Views::ownerless`] (it goes to the back once instead of being
+    /// freed; ours, from linux-memleak2 276e077).
+    again: Vec<bool>,
+    /// Entries of [`Views::ownerless`] freed since the start.
+    recycled: u64,
     /// How many shapes of views of placed memory there are
     /// ([`SHAPE_PAGES`]; the number of each: [`SHAPE_INDEX`]).
     shapes: usize,
@@ -522,6 +528,8 @@ static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     by_resource: std::collections::BTreeMap::new(),
     free: Vec::new(),
     ownerless: std::collections::VecDeque::new(),
+    again: Vec::new(),
+    recycled: 0,
     shapes: 0,
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
@@ -825,6 +833,9 @@ impl Views {
         if self.shapes >= SHAPES {
             return None;
         }
+        if let Some(line) = shapes_note(self.shapes + 1, &shape) {
+            tracing::info!("{line}");
+        }
         let at = self.shapes;
         let page = SHAPE_PAGES[at / SHAPE_PAGE].get_or_init(|| (0..SHAPE_PAGE).map(|_| std::sync::OnceLock::new()).collect());
         let _ = page[at % SHAPE_PAGE].set(shape);
@@ -840,19 +851,37 @@ impl Views {
     }
 
     /// [`entry`](Self::entry), keeping at most `cap` entries of views
-    /// without a resource (0: all).
+    /// without a resource (0: all). An entry written again since it was
+    /// last the oldest gets one more turn at the back (ours, from
+    /// linux-memleak2 276e077): a view the title still writes is not the
+    /// one freed, so its slots do not read as no view. Each entry is looked
+    /// at at most twice per freeing.
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
         let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
         let fresh = !self.index.contains_key(&view);
         let words = self.entry_made(view);
+        let i = words[0] as usize;
+        if self.again.len() <= i {
+            self.again.resize(i + 1, false);
+        }
+        self.again[i] = !fresh;
         if ownerless && fresh {
             self.ownerless.push_back((words[0], words[1]));
             while cap != 0 && self.ownerless.len() > cap {
                 let (i, generation) = self.ownerless.pop_front().expect("longer than cap");
+                if std::mem::take(&mut self.again[i as usize]) && self.holds(i, generation) {
+                    self.ownerless.push_back((i, generation));
+                    continue;
+                }
                 self.free_ownerless(i, generation);
             }
         }
         words
+    }
+
+    /// Whether entry `i` still holds the view it had at `generation`.
+    fn holds(&self, i: u32, generation: u32) -> bool {
+        self.list.get(i as usize).is_some_and(|(view, current)| *current == generation && self.index.get(view) == Some(&i))
     }
 
     /// Frees entry `i` if it still holds the view it had at `generation`
@@ -872,6 +901,7 @@ impl Views {
         self.index.remove(&view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
+        self.recycled += 1;
     }
 
     fn entry_made(&mut self, view: View) -> [u32; 2] {
@@ -932,10 +962,44 @@ fn words_for(view: View) -> [u32; 2] {
 
 /// For `crate::memdiag` (no walk of the table, so cheap at any size): the
 /// distinct views kept ([`Views`]), those of them free for reuse, the
-/// index's entries, and the resources named.
-pub(crate) fn views_counts() -> [u64; 4] {
+/// index's entries, the resources named, the shapes of placed views
+/// numbered (of [`SHAPES`]), the entries of views without a resource kept
+/// (of `LARP_OWNERLESS_VIEWS`, [`ownerless_cap`]) and those freed since the
+/// start.
+pub(crate) fn views_counts() -> [u64; 7] {
     let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    [views.list.len() as u64, views.free.len() as u64, views.index.len() as u64, views.by_resource.len() as u64]
+    [
+        views.list.len() as u64,
+        views.free.len() as u64,
+        views.index.len() as u64,
+        views.by_resource.len() as u64,
+        views.shapes as u64,
+        views.ownerless.len() as u64,
+        views.recycled,
+    ]
+}
+
+/// The log line for the `n`th shape of placed views, `shape`: at 65,536
+/// and each power of two after, with the shape's words (two shapes logged
+/// apart say which words the title varies), and at the last one (ours,
+/// from linux-memleak2 23b327d).
+fn shapes_note(n: usize, shape: &Shape) -> Option<String> {
+    if n == SHAPES {
+        return Some(format!(
+            "placed views' shapes: all {SHAPES} numbered; every view of placed memory with a new shape is a table \
+             entry from now on (at most LARP_OWNERLESS_VIEWS kept, the oldest freed)"
+        ));
+    }
+    if n < 1 << 16 || !n.is_power_of_two() {
+        return None;
+    }
+    let hex = |w: &[u32]| w.iter().map(|w| format!("{w:x}")).collect::<Vec<_>>().join(" ");
+    Some(format!(
+        "placed views' shapes: {n} numbered (of {SHAPES}); this one: unordered {}, resource [{}], view [{}]",
+        shape.0,
+        hex(&shape.1),
+        hex(&shape.2),
+    ))
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
@@ -1935,5 +1999,171 @@ mod tests {
         assert_eq!(norm_uav[10], uav[10]);
         assert_eq!(norm_uav[11], uav[11]);
         assert_eq!(&norm_uav[12..], &[0; 4]);
+    }
+}
+
+/// Ours on upstream's cap of entries of views without a resource (97bf394,
+/// `LARP_OWNERLESS_VIEWS`), from linux-memleak2 23b327d and 276e077: the
+/// title's padding is no part of a shape, the table stays bounded for ten
+/// million placed buffer views, and an entry written again gets one more
+/// turn before it is freed.
+#[cfg(test)]
+mod placed_cap_tests {
+    use super::*;
+
+    fn fresh_views() -> Views {
+        Views {
+            list: Vec::new(),
+            index: std::collections::BTreeMap::new(),
+            by_resource: std::collections::BTreeMap::new(),
+            free: Vec::new(),
+            ownerless: std::collections::VecDeque::new(),
+            again: Vec::new(),
+            recycled: 0,
+            shapes: 0,
+        }
+    }
+
+    /// A placed buffer's resource description and a view of it
+    /// (structured, 4,096 elements of 16 bytes) at `address`, with `junk`
+    /// in the padding words.
+    fn buffer_view(unordered: bool, address: u64, junk: u32) -> ([u32; 14], [u32; 16]) {
+        let mut resource = [0u32; 14];
+        resource[0] = 1; // buffer
+        resource[1] = junk;
+        resource[4] = 65_536; // width
+        resource[6] = 1;
+        resource[7] = 1 | 1 << 16;
+        resource[9] = 1;
+        resource[11] = 1; // row major
+        resource[13] = junk.rotate_left(7);
+        let mut desc = [0u32; 16];
+        desc[1] = 1; // buffer
+        if unordered {
+            desc[4] = 4096;
+            desc[5] = 16;
+        } else {
+            desc[2] = 0x1688;
+            desc[3] = junk ^ 0x5a5a;
+            desc[6] = 4096;
+            desc[7] = 16;
+        }
+        // (A buffer's tail padding: what a texture view left on the stack.)
+        desc[9] = junk.rotate_left(13);
+        (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+        desc[12] = 0x77;
+        (resource, desc)
+    }
+
+    /// Views that differ only in the title's padding are one shape; the
+    /// address stays the record's own.
+    #[test]
+    fn padding_is_no_part_of_a_shape() {
+        let (r1, d1) = buffer_view(false, 0xf_0020_24a0, 0x1234_5678);
+        let (r2, d2) = buffer_view(false, 0xf_4483_c810, 0x9abc_def0);
+        let (s1, a1) = shape_of(false, &r1, &d1);
+        let (s2, a2) = shape_of(false, &r2, &d2);
+        assert_eq!(s1, s2);
+        assert_eq!((a1, a2), (0xf_0020_24a0, 0xf_4483_c810));
+        assert_eq!((s1.1[1], s1.1[13], s1.2[3], s1.2[9]), (0, 0, 0, 0));
+        assert_eq!((s1.1[0], s1.1[4], s1.2[2], s1.2[6], s1.2[7]), (1, 65_536, 0x1688, 4096, 16));
+    }
+
+    /// The words logged by run play-20261206-213009 for three shapes it
+    /// numbered: buffer views of whole buffers, whose word 9 the title left
+    /// as a texture view's LOD clamp.
+    #[test]
+    fn logged_buffer_views_lose_word_9_only() {
+        let logged = [
+            ([0x2710u32, 0x1f4, 0x14], 0x3eda_e44du32),
+            ([0x600c, 0x801, 0xc], 0x3cc4_5fff),
+            ([0x1cdcc, 0x7373, 0x4], 0),
+        ];
+        for ([width, elements, stride], nine) in logged {
+            let resource = [1, 0, 0, 0, width, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0];
+            let mut desc = [0, 1, 0x1688, 0, 0, 0, elements, stride, 0, nine, 0, 0, 0, 0, 0, 0];
+            (desc[10], desc[11]) = (0x2000_0000, 0x3);
+            let (shape, address) = shape_of(false, &resource, &desc);
+            assert_eq!(address, 0x3_2000_0000);
+            assert_eq!(shape.2[9], 0);
+            assert_eq!((shape.2[6], shape.2[7], shape.1[4]), (elements, stride, width));
+            desc[9] = 0x3f14_d466;
+            assert_eq!(shape_of(false, &resource, &desc).0, shape);
+            let u = shape_of(true, &resource, &desc).0;
+            desc[9] = 0;
+            assert_eq!(shape_of(true, &resource, &desc).0, u);
+        }
+    }
+
+    /// A placed buffer view with `elements` elements of 16 bytes at `address`.
+    fn sized_view(address: u64, elements: u32) -> View {
+        let (mut r, mut d) = buffer_view(false, address, 0);
+        r[4] = elements * 16;
+        d[6] = elements;
+        View::Placed(false, r, d)
+    }
+
+    /// Ten million placed buffer views, each at its own address and of its
+    /// own size, as entries (their shapes had no number): the table never
+    /// holds more than the cap of them, every one past the cap frees the
+    /// oldest, a record of a freed entry names nothing any more, and a
+    /// texture view the title keeps writing stays.
+    #[test]
+    fn ten_million_placed_views_stay_bounded() {
+        const CAP: usize = 4096;
+        const VIEWS_MADE: u32 = 10_000_000;
+        let mut views = fresh_views();
+        let [object, object_generation] = views.entry_kept(View::Shader(0x1234_5000, None), CAP);
+        let (mut tr, mut td) = buffer_view(false, 0xf_0000_0000, 0);
+        (tr[0], td[1]) = (3, 4);
+        let texture = View::Placed(false, tr, td);
+        let [tex, tex_generation] = views.entry_kept(texture.clone(), CAP);
+        let mut first = None;
+        let mut most = 0;
+        for n in 0..VIEWS_MADE {
+            let words = views.entry_kept(sized_view(0x10_0000_0000 + u64::from(n) * 0x40, 1 + n % 100_003), CAP);
+            assert_eq!(words[1] >> KIND_SHIFT, 0);
+            first.get_or_insert(words);
+            if n % 1024 == 0 {
+                assert_eq!(views.entry_kept(texture.clone(), CAP), [tex, tex_generation]);
+            }
+            most = most.max(views.list.len());
+        }
+        assert!(most <= CAP + 2, "{most} entries");
+        assert_eq!(views.index.len(), CAP + 1);
+        assert_eq!(views.ownerless.len(), CAP);
+        assert!(views.recycled >= u64::from(VIEWS_MADE) - CAP as u64);
+        let [i, generation] = first.unwrap();
+        assert_ne!(views.list[i as usize].1, generation);
+        assert_eq!(views.list[object as usize].1, object_generation);
+        assert_eq!(views.list[tex as usize], (texture, tex_generation));
+    }
+
+    /// An entry written again since it was last the oldest gets another
+    /// turn: the next oldest is freed instead.
+    #[test]
+    fn written_again_is_freed_later() {
+        let mut views = fresh_views();
+        let a = sized_view(0x10_0000_0000, 1);
+        let b = sized_view(0x10_0000_0100, 2);
+        let [ia, ga] = views.entry_kept(a.clone(), 3);
+        let [ib, gb] = views.entry_kept(b, 3);
+        views.entry_kept(sized_view(0x10_0000_0200, 3), 3);
+        assert_eq!(views.entry_kept(a.clone(), 3), [ia, ga]);
+        views.entry_kept(sized_view(0x10_0000_0300, 4), 3);
+        assert_ne!(views.list[ib as usize].1, gb, "b, the oldest not written again, is freed");
+        assert_eq!(views.entry_kept(a, 3), [ia, ga]);
+        assert_eq!(views.recycled, 1);
+    }
+
+    #[test]
+    fn shapes_are_logged_at_powers_of_two_and_full() {
+        let (r, d) = buffer_view(false, 0, 0);
+        let shape = shape_of(false, &r, &d).0;
+        assert!(shapes_note(1, &shape).is_none());
+        assert!(shapes_note((1 << 16) - 1, &shape).is_none());
+        assert!(shapes_note(1 << 16, &shape).is_some_and(|l| l.contains("65536 numbered")));
+        assert!(shapes_note((1 << 16) + 1, &shape).is_none());
+        assert!(shapes_note(SHAPES, &shape).is_some_and(|l| l.contains("all")));
     }
 }

@@ -38,8 +38,9 @@ pub struct Layer {
     /// pipelines kept by key.
     pub pipelines: [u64; 3],
     /// Distinct views kept, of them free, the index's entries, resources
-    /// named.
-    pub views: [u64; 4],
+    /// named, placed views' shapes, entries of views without a resource
+    /// kept and freed (`descriptor::views_counts`).
+    pub views: [u64; 7],
     /// Objects held for a submission, small lists held, copy lists held.
     pub held: [u64; 3],
     /// The card: budget and use of its own memory, then of the PC's memory

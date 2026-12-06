@@ -366,7 +366,7 @@ fn entry(started: Instant, last: &mut Last, walk_on: bool) -> String {
     );
     text += &format!(
         "\n  pipelines {} made, {} loaded, {} by key; shaders {} {}, translations {} {}; views {} ({} free), index {}, \
-         resources {}; card {} of {}, shared {} of {}",
+         resources {}, shapes {}, ownerless entries {} ({} freed); card {} of {}, shared {} of {}",
         l.pipelines[0],
         l.pipelines[1],
         l.pipelines[2],
@@ -378,6 +378,9 @@ fn entry(started: Instant, last: &mut Last, walk_on: bool) -> String {
         l.views[1],
         l.views[2],
         l.views[3],
+        l.views[4],
+        l.views[5],
+        l.views[6],
         mb(l.card[1] as f64),
         mb(l.card[0] as f64),
         mb(l.card[3] as f64),
