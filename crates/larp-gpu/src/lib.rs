@@ -28,6 +28,7 @@ mod pix;
 mod made;
 pub mod memdiag;
 mod heaps;
+mod hitch;
 mod sparse;
 pub mod cardmem;
 mod hostmem;

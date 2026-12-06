@@ -122,7 +122,8 @@ pub(crate) struct Timed(Option<(Call, Instant)>);
 /// The title made the call `what` on this thread: timed until what this
 /// returns is dropped.
 pub(crate) fn call(what: Call) -> Timed {
-    if !crate::cardzones::times() || INSIDE.replace(true) {
+    // Also timed for the long frames' lines (`crate::hitch`).
+    if !(crate::cardzones::times() || crate::hitch::on()) || INSIDE.replace(true) {
         return Timed(None);
     }
     match what {
@@ -138,6 +139,15 @@ impl Drop for Timed {
         let Some((what, since)) = self.0 else { return };
         INSIDE.set(false);
         let us = since.elapsed().as_micros() as u64;
+        match what {
+            Call::Execute => crate::hitch::add_us(crate::hitch::Part::Execute, us),
+            Call::Signal | Call::Wait => crate::hitch::add_us(crate::hitch::Part::QueueCalls, us),
+            Call::Present => crate::hitch::presented(us),
+            Call::EventPoll | Call::EventWait => crate::hitch::add_us(crate::hitch::Part::FrameEvent, us),
+        }
+        if !crate::cardzones::times() {
+            return;
+        }
         let sum = &IN[what as usize];
         sum[0].fetch_add(1, Relaxed);
         sum[1].fetch_add(us, Relaxed);

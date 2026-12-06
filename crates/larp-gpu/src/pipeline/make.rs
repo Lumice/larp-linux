@@ -559,6 +559,17 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         );
     }
     if p.made.get().is_none() {
+        // For the long frames' lines (`crate::hitch`): what follows, until
+        // the draw has its pipeline or is skipped.
+        struct Timed(Option<Instant>);
+        impl Drop for Timed {
+            fn drop(&mut self) {
+                if let Some(at) = self.0 {
+                    crate::hitch::add_since(crate::hitch::Part::PipelineWait, at);
+                }
+            }
+        }
+        let _timed = Timed(crate::hitch::clock());
         start(p, REQUESTED);
         let limits = if p.lasting() || holding_input() { None } else { wait_limits() };
         // What must not be skipped waits as without the limit (`super::safewait`).

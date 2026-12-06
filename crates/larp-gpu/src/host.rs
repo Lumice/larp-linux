@@ -5880,7 +5880,7 @@ pub(crate) fn settle_now(why: usize) {
         return;
     };
     let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
-    let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+    let mut submitted = host.lock_submitted();
     drop(locking);
     host.settle(&mut submitted, why);
 }
@@ -8362,6 +8362,17 @@ impl Host {
         unsafe impl Send for Own {}
         static OWN: Mutex<Option<Own>> = Mutex::new(None);
         let _zone = larp_tracy::zone!("mips: a level read back");
+        // For the long frames' lines (`crate::hitch`): the whole read, the
+        // wait for the lock and the card included.
+        struct Timed(Option<std::time::Instant>);
+        impl Drop for Timed {
+            fn drop(&mut self) {
+                if let Some(at) = self.0 {
+                    crate::hitch::add_since(crate::hitch::Part::Readback, at);
+                }
+            }
+        }
+        let _timed = Timed(crate::hitch::clock());
         let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
         if own.is_none() {
             let list = self.own_pair()?;
@@ -9553,7 +9564,35 @@ impl Host {
         }
         let _zone = larp_tracy::zone!("settle: every flight landed", "why {why}");
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
+        // For the long frames' lines (`crate::hitch`): a wait for the
+        // submission lock that begins now is behind this settle.
+        let before = crate::hitch::holder();
+        if before == crate::hitch::Holder::Preparing {
+            crate::hitch::hold(crate::hitch::Holder::Settle);
+        }
         relay_wait(why, |line| line.line.is_empty() && !line.settling);
+        crate::hitch::hold(before);
+    }
+
+    /// The submission lock, its wait timed for the long frames' lines
+    /// (`crate::hitch`) with what its holder was doing when the wait
+    /// began; the holder is then this thread, preparing.
+    fn lock_submitted(&self) -> std::sync::MutexGuard<'_, [u64; 2]> {
+        let guard = match self.submitted.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let holder = crate::hitch::holder();
+                let waiting = crate::hitch::clock();
+                let guard = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(waiting) = waiting {
+                    crate::hitch::lock_waited(holder, waiting.elapsed());
+                }
+                guard
+            }
+        };
+        crate::hitch::hold(crate::hitch::Holder::Preparing);
+        guard
     }
 
     /// [`Host::execute`], or with `late` the first half of
@@ -9584,7 +9623,7 @@ impl Host {
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
-        let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        let mut submitted = self.lock_submitted();
         #[cfg(feature = "diagnostics")]
         let locked = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::Plan);
@@ -9607,7 +9646,9 @@ impl Host {
                 let read_settle = ReadSettle::begin(runs);
                 // Only until the flights that may write what is read have
                 // landed: their copy-back's end, not the card's other work.
+                let before = crate::hitch::hold(crate::hitch::Holder::Settle);
                 relay_wait(why, |line| blocked_by(&line.written, &line.by_copy, runs, false).is_none());
+                crate::hitch::hold(before);
                 #[cfg(feature = "diagnostics")]
                 read_settle.end();
             } else {

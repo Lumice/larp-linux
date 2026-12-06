@@ -108,7 +108,9 @@ static RELEASE_WAITED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 fn releasing(by: Releaser) -> std::sync::MutexGuard<'static, ()> {
     let waiting = std::time::Instant::now();
     let one = lock(&RELEASING);
-    RELEASE_WAITED[by as usize].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+    let us = waiting.elapsed().as_micros() as u64;
+    RELEASE_WAITED[by as usize].fetch_add(us, Ordering::Relaxed);
+    crate::hitch::add_us(crate::hitch::Part::ReleaseWait, us);
     one
 }
 

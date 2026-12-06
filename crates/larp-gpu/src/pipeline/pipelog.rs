@@ -230,6 +230,22 @@ fn ms(us: u64) -> String {
     format!("{:.1}", us as f64 / 1e3)
 }
 
+/// Whether the host driver had the pipeline's code in its own cache when
+/// it was created from its blob: `yes`, `no` (it compiled), or `-` (not
+/// created from a blob). Inferred from the load's time, as the run logs
+/// showed it: cache hits took 0.02-0.04 ms per KB of blob (0.1-0.2 ms
+/// under 32 KB), driver compiles about 0.75 ms per KB; a load over 0.1 ms
+/// per KB (1 ms at least) counts as a compile.
+fn cache_hit(p: &Probe) -> &'static str {
+    match p.source {
+        Source::Loaded { .. } => {
+            let limit_us = (p.blob_bytes / 1024 * 100).max(1000);
+            if p.load_us <= limit_us { "yes" } else { "no" }
+        }
+        _ => "-",
+    }
+}
+
 /// Says one making, and counts it in the window.
 pub(super) fn made(m: Made<'_>) {
     WINDOW.add(m.maker, m.took, m.probe.source);
@@ -257,6 +273,7 @@ pub(super) fn made(m: Made<'_>) {
         translate_wait_ms = %ms(p.translate_wait_us),
         other_ms = %ms(other_us),
         blob_kb = p.blob_bytes / 1024,
+        cache_hit = cache_hit(&p),
         creations = p.creations,
         other_threads_waited = m.waits,
         draws_skipped = m.skipped,
@@ -446,6 +463,29 @@ mod tests {
         assert!(!env_on(Some("FALSE")));
         assert!(env_on(Some("1")));
         assert!(env_on(Some("yes")));
+    }
+
+    #[test]
+    fn cache_hit_is_inferred_from_load_time_per_kb() {
+        let loaded = |kb: u64, load_ms: f64| Probe {
+            source: Source::Loaded { from_memory: false },
+            blob_bytes: kb * 1024,
+            load_us: (load_ms * 1000.0) as u64,
+            ..Probe::default()
+        };
+        // Hits seen in the run logs: 0.02-0.04 ms per KB, 0.1-0.2 ms small.
+        assert_eq!(cache_hit(&loaded(16, 0.2)), "yes");
+        assert_eq!(cache_hit(&loaded(600, 24.0)), "yes");
+        // Compiles: about 0.75 ms per KB (207 KB in 157 ms, 404 KB in 855).
+        assert_eq!(cache_hit(&loaded(207, 157.0)), "no");
+        assert_eq!(cache_hit(&loaded(404, 855.0)), "no");
+        // A small blob is a hit up to 1 ms.
+        assert_eq!(cache_hit(&loaded(4, 0.9)), "yes");
+        assert_eq!(cache_hit(&loaded(4, 1.5)), "no");
+        // Not created from a blob.
+        let compiled = Probe { source: Source::Compiled(Why::NoBlob), compile_us: 90_000, ..Probe::default() };
+        assert_eq!(cache_hit(&compiled), "-");
+        assert_eq!(cache_hit(&Probe::default()), "-");
     }
 
     #[test]
