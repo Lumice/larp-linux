@@ -504,9 +504,15 @@ pub(crate) fn quads() -> HashSet<String> {
     super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, QUADS_FILE))
 }
 
-/// The keys of the graphics pipelines draws of earlier runs asked for.
-pub(crate) fn drawn() -> HashSet<String> {
-    super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, DRAWN_FILE))
+/// The keys of the graphics pipelines draws of earlier runs asked for, in
+/// the order they were noted (each once): the first noted are the first
+/// kept under `LARP_KEEP_DRAWN_MAX` (`super::make`). Upstream read them as
+/// a set (`drawn`).
+pub(crate) fn drawn_in_order() -> Vec<String> {
+    let Some(dir) = super::blobs::dir() else { return Vec::new() };
+    let listed = std::fs::read_to_string(dir.join(DRAWN_FILE)).unwrap_or_default();
+    let mut seen = HashSet::new();
+    listed.lines().map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_owned).collect()
 }
 
 fn read_key_file(dir: &Path, file: &str) -> HashSet<String> {

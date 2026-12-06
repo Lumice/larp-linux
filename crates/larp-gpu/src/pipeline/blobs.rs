@@ -393,6 +393,20 @@ fn header(blob: &[u8]) -> [u8; HEADER] {
 }
 
 thread_local! {
+    /// The bytes of the blob of the last pipeline [`pipeline`] created on
+    /// this thread, from its blob or anew ([`take_blob_bytes`]).
+    static BLOB_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The bytes of the blob of the last pipeline created on this thread
+/// since the last call (0: none, or no blob): what a pipeline kept for
+/// drawn-pipeline residency is counted by (`super::make`'s
+/// `LARP_KEEP_DRAWN_MB` cap).
+pub(crate) fn take_blob_bytes() -> u64 {
+    BLOB_BYTES.replace(0)
+}
+
+thread_local! {
     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
@@ -604,6 +618,7 @@ fn pipeline_in<T>(
             });
             match made {
                 Ok(pso) => {
+                    BLOB_BYTES.set(blob.len() as u64);
                     if prewarm {
                         super::prewarm::done(name, created.elapsed());
                     }
@@ -678,7 +693,10 @@ fn pipeline_in<T>(
     drop(getting);
     COUNTS.get_blob.add(asked.elapsed());
     match blob {
-        Ok(blob) if !blob.is_empty() => keep(store, name, blob, replace),
+        Ok(blob) if !blob.is_empty() => {
+            BLOB_BYTES.set(blob.len() as u64);
+            keep(store, name, blob, replace)
+        }
         Ok(_) => {
             COUNTS.blob_failed.fetch_add(1, Relaxed);
         }

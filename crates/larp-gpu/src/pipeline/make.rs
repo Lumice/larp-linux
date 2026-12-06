@@ -179,6 +179,9 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
+        if keep_drawn {
+            super::blobs::take_blob_bytes();
+        }
         let keep_resident = compute || keep_graphics_pipelines() || keep_drawn;
         let warming = self.needs_blob_only(keep_resident);
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
@@ -194,6 +197,10 @@ impl Pending {
         if made.is_none() || !self.release_if_unasked(keep_resident) {
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
+            if keep_drawn && made.is_some() {
+                KEPT_DRAWN[0].fetch_add(1, Ordering::Relaxed);
+                KEPT_DRAWN[1].fetch_add(super::blobs::take_blob_bytes(), Ordering::Relaxed);
+            }
             if keep_drawn && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
                 refresh_drawn_commit_guard();
             }
@@ -396,8 +403,79 @@ fn keep_drawn_pipelines_enabled() -> bool {
         // The same reading as the preload run's own check (`preload_asked`),
         // so `LARP_PRELOAD=0 ` (cmd keeps the space) is a normal run here too.
         let preload = preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref());
-        !preload && parse_keep_drawn_pipelines(std::env::var("LARP_KEEP_DRAWN_PIPELINES").ok().as_deref())
+        !preload
+            && parse_keep_drawn_pipelines(std::env::var("LARP_KEEP_DRAWN_PIPELINES").ok().as_deref())
+            && keep_drawn_switch(std::env::var("LARP_KEEP_DRAWN").ok().as_deref())
     })
+}
+
+/// Our `LARP_KEEP_DRAWN` (from linux-stutter1 e9ce1a3, where it was opt-in):
+/// on v1.2.0 upstream's drawn-pipeline residency (0ef11a7) is on by
+/// default, so unset, `1` (or on/true/yes) keep it on; `0` (off/false/no)
+/// turns it off as `LARP_KEEP_DRAWN_PIPELINES=0` does, and `record` too
+/// (the keys are noted in every run).
+fn keep_drawn_switch(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "record"))
+}
+
+/// The caps on drawn-pipeline residency (ours, from linux-stutter1
+/// e9ce1a3): at most `max` of the noted keys, the first noted first, and
+/// none more once the kept ones' blobs reach `mb` MB (a kept pipeline holds
+/// about its blob's size of host memory). 0: no cap.
+///
+/// Upstream guards residency only by the Windows commit headroom
+/// (`SystemCommit`). Under Wine that figure is the host's
+/// (`/proc/meminfo`: all its RAM and swap), not the trial's memory cgroup,
+/// whose limit is lower and has no swap, so the guard would not stop
+/// before the cgroup's OOM kill. Under Wine the caps default to
+/// `LARP_KEEP_DRAWN_MAX=4000` and `LARP_KEEP_DRAWN_MB=768`; on Windows to
+/// none (upstream's guard only), unless set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct DrawnCaps {
+    max: usize,
+    mb: u64,
+}
+
+fn drawn_caps() -> DrawnCaps {
+    static CAPS: OnceLock<DrawnCaps> = OnceLock::new();
+    *CAPS.get_or_init(|| {
+        let var = |name: &str| std::env::var(name).ok();
+        drawn_caps_for(var("LARP_KEEP_DRAWN_MAX").as_deref(), var("LARP_KEEP_DRAWN_MB").as_deref(), crate::host::on_wine())
+    })
+}
+
+fn drawn_caps_for(max: Option<&str>, mb: Option<&str>, wine: bool) -> DrawnCaps {
+    let number = |v: Option<&str>, wine_default: u64| {
+        v.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(if wine { wine_default } else { 0 })
+    };
+    DrawnCaps { max: number(max, 4000) as usize, mb: number(mb, 768) }
+}
+
+/// Pipelines kept for drawn-pipeline residency: made and kept, their
+/// blobs' bytes; and those not kept because the kept blobs reached the
+/// MB cap ([`DrawnCaps`]).
+static KEPT_DRAWN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether kept blobs of `bytes` leave room under `mb` MB (0: no cap).
+fn room_left(bytes: u64, mb: u64) -> bool {
+    mb == 0 || bytes < mb << 20
+}
+
+/// At the end of the hold: what drawn-pipeline residency kept.
+fn say_kept_drawn() {
+    if !keep_drawn_pipelines_enabled() {
+        return;
+    }
+    let caps = drawn_caps();
+    tracing::info!(
+        kept = KEPT_DRAWN[0].load(Ordering::Relaxed),
+        blobs_mb = format_args!("{:.1}", KEPT_DRAWN[1].load(Ordering::Relaxed) as f64 / (1u64 << 20) as f64),
+        passed_over_for_the_cap = KEPT_DRAWN[2].load(Ordering::Relaxed),
+        max = caps.max,
+        mb = caps.mb,
+        "pipelines: drawn in earlier runs, made at the hold and kept (LARP_KEEP_DRAWN_PIPELINES; caps \
+         LARP_KEEP_DRAWN_MAX / LARP_KEEP_DRAWN_MB, 0 = none)"
+    );
 }
 
 fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
@@ -429,10 +507,19 @@ fn drawn_before(key: &str) -> bool {
     DRAWN
         .get_or_init(|| {
             refresh_drawn_commit_guard();
-            let drawn = super::created::drawn();
+            let caps = drawn_caps();
+            let noted = super::created::drawn_in_order();
+            let listed = noted.len();
+            let drawn: std::collections::HashSet<String> =
+                if caps.max == 0 { noted.into_iter().collect() } else { noted.into_iter().take(caps.max).collect() };
             tracing::info!(
                 count = drawn.len(),
-                "pipelines: graphics pipelines draws asked for in earlier runs are kept resident (LARP_KEEP_DRAWN_PIPELINES=0 to disable)"
+                noted = listed,
+                max = caps.max,
+                mb = caps.mb,
+                "pipelines: graphics pipelines draws asked for in earlier runs are kept resident, the first max noted, \
+                 until their blobs reach mb MB (LARP_KEEP_DRAWN_PIPELINES=0 to disable; LARP_KEEP_DRAWN_MAX / \
+                 LARP_KEEP_DRAWN_MB, 0 = no cap)"
             );
             drawn
         })
@@ -440,7 +527,14 @@ fn drawn_before(key: &str) -> bool {
 }
 
 fn keep_drawn_pipeline(key: &str) -> bool {
-    keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)
+    if !(keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)) {
+        return false;
+    }
+    if !room_left(KEPT_DRAWN[1].load(Ordering::Relaxed), drawn_caps().mb) {
+        KEPT_DRAWN[2].fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    true
 }
 
 /// Sets the startup policy before any host pipelines are created.
@@ -536,8 +630,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             // The next start makes the variant with its pipeline ([`listed`]).
             super::created::note_quad(&base.key);
         }
-        if !p.computes() {
-            // The next start keeps it resident once made ([`drawn_before`]).
+        // The next start keeps it resident once made ([`drawn_before`]).
+        // Those first asked at the hold (the menu's) are asked there again,
+        // so they take none of `LARP_KEEP_DRAWN_MAX`'s first places (ours).
+        if !p.computes() && !holding_input() {
             super::created::note_drawn(&p.key);
         }
     }
@@ -1389,6 +1485,7 @@ fn progress() {
                         preload_done(made);
                     }
                     super::prewarm::say();
+                    say_kept_drawn();
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -1943,6 +2040,34 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_drawn_switch_follows_upstream_unless_off() {
+        assert!(keep_drawn_switch(None));
+        assert!(keep_drawn_switch(Some("1")));
+        assert!(keep_drawn_switch(Some(" on ")));
+        assert!(!keep_drawn_switch(Some("0")));
+        assert!(!keep_drawn_switch(Some(" OFF ")));
+        assert!(!keep_drawn_switch(Some("record")));
+    }
+
+    #[test]
+    fn drawn_caps_default_under_wine_only() {
+        assert_eq!(drawn_caps_for(None, None, true), DrawnCaps { max: 4000, mb: 768 });
+        assert_eq!(drawn_caps_for(None, None, false), DrawnCaps { max: 0, mb: 0 });
+        assert_eq!(drawn_caps_for(Some(" 250 "), Some("64"), true), DrawnCaps { max: 250, mb: 64 });
+        assert_eq!(drawn_caps_for(Some("0"), Some("0"), true), DrawnCaps { max: 0, mb: 0 });
+        assert_eq!(drawn_caps_for(Some("x"), None, true), DrawnCaps { max: 4000, mb: 768 });
+        assert_eq!(drawn_caps_for(Some("100"), None, false), DrawnCaps { max: 100, mb: 0 });
+    }
+
+    #[test]
+    fn drawn_mb_cap_leaves_room_until_reached() {
+        assert!(room_left(0, 1));
+        assert!(room_left((1 << 20) - 1, 1));
+        assert!(!room_left(1 << 20, 1));
+        assert!(room_left(u64::MAX, 0));
+    }
 
     #[test]
     fn commit_headroom_saturates_at_zero() {
