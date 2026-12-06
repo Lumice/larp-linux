@@ -945,11 +945,20 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
 /// anything else only while XInput lists none.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
+    #[cfg(test)]
+    if let Some(mode) = *TEST_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return mode;
+    }
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
         parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref())
     });
     *MODE
 }
+
+/// A test's [`mode`] in place of `LARP_DUALSENSE`'s: upstream's tests were
+/// written for its default (auto), ours is off.
+#[cfg(test)]
+static TEST_MODE: std::sync::Mutex<Option<Mode>> = std::sync::Mutex::new(None);
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
@@ -2270,6 +2279,15 @@ mod tests {
         use std::time::{Duration, Instant};
 
         static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+        // Written for upstream's default DualSense mode (auto); ours is off.
+        *TEST_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Mode::Auto);
+        struct ModeBack;
+        impl Drop for ModeBack {
+            fn drop(&mut self) {
+                *TEST_MODE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        }
+        let _mode_back = ModeBack;
         let _guard = LIFECYCLE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
