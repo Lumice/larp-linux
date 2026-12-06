@@ -1565,7 +1565,7 @@ fn make_feature(
 /// A title resource's host copy, made readable as a draw's shader view is
 /// (`draw.rs` `readable`): the title hands its upscaler inputs in a layout
 /// shaders read them in.
-fn input(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
+pub(crate) fn input(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
     input_resource(list, resource).map(ID3D12Resource::as_raw)
 }
 
@@ -1688,6 +1688,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     events(reset, pre_exposure, !exposure.is_null());
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
+    // The title's reactive (or transparency) mask for DLSS's bias mask
+    // (`crate::dlssmask`; off unless `LARP_DLSS_MASK` asks).
+    let mask_source = crate::dlssmask::source();
     let mut code = FFX_ERROR;
     let mut ran = false;
     let (title_depth, title_vectors) = (depth, vectors);
@@ -1771,6 +1774,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // The colour as FidelityFX would take it (`crate::dlssin`).
         let color = crate::dlssin::record(list, state, color, render);
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+        let mask = crate::dlssmask::take(list, desc, mask_source, render);
         let (result, reset) = {
             let _held = lock();
             if feature.history.skipped(dispatch) && !reset {
@@ -1784,6 +1788,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
             }
             let reset = feature.history.needs_reset(dispatch, reset);
+            if mask_source != crate::dlssmask::Source::Off {
+                // Set at every evaluation, null where there is none: the
+                // map outlives the frame whose mask it names.
+                map.set_resource(crate::dlssmask::PARAM, mask.as_ref().map_or(std::ptr::null_mut(), |m| m.raw));
+            }
             map.set_resource(c"Color", color);
             map.set_resource(c"Output", out);
             map.set_resource(c"Depth", depth);
@@ -1807,6 +1816,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
+        if let Some(mask) = &mask {
+            mask.put_back(list);
+        }
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
@@ -1913,12 +1925,13 @@ pub(crate) fn report(frames: f64) {
     let pre = PRE_EXPOSURE.lock().unwrap_or_else(|e| e.into_inner()).take();
     let pre = pre.map_or("none".to_owned(), |(p, bad)| format!("{}..{}, {bad} not finite", p[0], p[1]));
     let fsr = crate::fsr::report(frames);
+    let (masked, unmasked) = crate::dlssmask::counts();
     tracing::debug!(
         "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
          with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; queries {:.2} \
          phase counts, {:.2} jitters, {:.2} memory, {:.2} other; jitter passed {jitter}; pre-exposure passed {pre}; \
          last render {}x{}, output {}x{}; since the start {} DLSS features made, {} released, {} mode picks answered \
-         with FidelityFX",
+         with FidelityFX, {} evaluations with the title's mask and {} without (LARP_DLSS_MASK)",
         per(&EVALUATED),
         per(&FAILED),
         per(&RESETS),
@@ -1935,5 +1948,7 @@ pub(crate) fn report(frames: f64) {
         CREATED.load(Relaxed),
         RELEASED.load(Relaxed),
         FORCED.load(Relaxed),
+        masked,
+        unmasked,
     );
 }
