@@ -659,6 +659,36 @@ mod tests {
         assert!(spent[31] >= 2_000_000, "{spent:?}");
     }
 
+    /// The counters' cost per call, with 24 other threads in the table
+    /// before this one (`--ignored --nocapture`; prints the figures).
+    #[test]
+    #[ignore = "timing; prints the cost of a stage change and a thread look-up"]
+    fn cost() {
+        let others: Vec<_> = (0..24).map(|_| std::thread::spawn(|| slot_of(current_tid()).is_some())).collect();
+        for t in others {
+            assert!(t.join().unwrap());
+        }
+        const N: u32 = 200_000;
+        let began = Instant::now();
+        for i in 0..N {
+            stage_to((i % 4) as u8 + 20);
+        }
+        stage_to(NONE);
+        let stage = began.elapsed().as_nanos() as f64 / f64::from(N);
+        let began = Instant::now();
+        for _ in 0..N {
+            thread_is(RECORDS);
+        }
+        let look = began.elapsed().as_nanos() as f64 / f64::from(N);
+        let began = Instant::now();
+        for i in 0..N {
+            call(0, u64::from(i % 50));
+        }
+        let calls = began.elapsed().as_nanos() as f64 / f64::from(N);
+        eprintln!("perf1 cost: a stage change {stage:.1} ns, a thread look-up {look:.1} ns, a call's sums {calls:.1} ns");
+        let _ = take(&IN_PLACE);
+    }
+
     #[test]
     fn thread_times_count_a_busy_thread() {
         let _ = thread_times();
