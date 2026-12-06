@@ -258,6 +258,95 @@ pub(crate) struct CopyRef<'a> {
     pub(crate) len: u64,
 }
 
+/// What [`coalesced`] compares of a copy.
+#[derive(Clone, Copy, Debug)]
+struct CopyKey {
+    class: usize,
+    to: usize,
+    from: usize,
+    offset: u64,
+    at: u64,
+    len: u64,
+}
+
+impl CopyKey {
+    fn of(c: &CopyRef<'_>) -> CopyKey {
+        CopyKey {
+            class: c.class as usize,
+            to: c.to.as_raw() as usize,
+            from: c.from.as_raw() as usize,
+            offset: c.offset,
+            at: c.at,
+            len: c.len,
+        }
+    }
+}
+
+/// The copies of one run of [`copy_runs`] (indices into the caller's
+/// copies, whose [`CopyKey`]s `key` gives; no two write a byte both write),
+/// sorted when there are more than two by destination, source and offset
+/// in the destination, and given to `emit` as the index of a first copy and
+/// a length: those that continue it in both buffers (same class) joined to
+/// it (`LARP_OPT_COPY_BATCH`'s coalescing, e9daac5).
+fn coalesced(run: &mut [usize], key: impl Fn(usize) -> CopyKey, mut emit: impl FnMut(usize, u64)) {
+    if run.len() > 2 {
+        run.sort_unstable_by_key(|&i| {
+            let k = key(i);
+            (k.to, k.from, k.at)
+        });
+    }
+    let mut i = 0;
+    while i < run.len() {
+        let start = run[i];
+        let first = key(start);
+        let mut len = first.len;
+        while i + 1 < run.len() {
+            let next = key(run[i + 1]);
+            if next.class == first.class
+                && next.to == first.to
+                && next.from == first.from
+                && first.at + len == next.at
+                && first.offset + len == next.offset
+            {
+                len += next.len;
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        emit(start, len);
+        i += 1;
+    }
+}
+
+/// Records the copies of `run` (one of [`copy_runs`]' runs over `copies`)
+/// into `list`: with `coalesce` as [`coalesced`] gives them, else one by
+/// one in the run's order; counted into `local` per class (copies, bytes).
+///
+/// # Safety
+/// `list` is open on this thread and the buffers live until it has run.
+unsafe fn record_run(
+    list: &ID3D12GraphicsCommandList,
+    copies: &[CopyRef<'_>],
+    run: &mut [usize],
+    coalesce: bool,
+    local: &mut [u64; 2 * COPY_CLASSES],
+) {
+    let mut record = |c: &CopyRef<'_>, len: u64| {
+        // SAFETY: the caller's.
+        unsafe { list.CopyBufferRegion(c.to, c.at, c.from, c.offset, len) };
+        local[2 * c.class as usize] += 1;
+        local[2 * c.class as usize + 1] += len;
+    };
+    if coalesce {
+        coalesced(run, |i| CopyKey::of(&copies[i]), |first, len| record(&copies[first], len));
+    } else {
+        for &i in run.iter() {
+            record(&copies[i], copies[i].len);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Spans(std::collections::BTreeMap<u64, u64>);
 
@@ -600,6 +689,136 @@ mod copy_runs_tests {
     }
 }
 
+#[cfg(test)]
+mod perf1_tests {
+    use super::*;
+
+    fn xorshift(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    /// The bytes the copies write, as (buffer, offset) -> (source buffer,
+    /// source offset), applied in order.
+    fn apply(writes: &[CopyKey], bytes: &mut std::collections::BTreeMap<(usize, u64), (usize, u64)>) {
+        for w in writes {
+            for k in 0..w.len {
+                bytes.insert((w.to, w.at + k), (w.from, w.offset + k));
+            }
+        }
+    }
+
+    /// Coalescing a run gives the same bytes as its copies one by one, in
+    /// no more copies; copies that continue each other are joined.
+    #[test]
+    fn coalesced_runs_write_the_same_bytes() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for case in 0..3000 {
+            let n = (xorshift(&mut seed) % 48) as usize;
+            let mut copies: Vec<CopyKey> = Vec::with_capacity(n);
+            for _ in 0..n {
+                let r = xorshift(&mut seed);
+                let len = 1 + r % 24;
+                // A third of them continue the copy before in both buffers.
+                let key = match copies.last() {
+                    Some(last) if r % 3 == 0 => CopyKey {
+                        class: last.class,
+                        to: last.to,
+                        from: last.from,
+                        offset: last.offset + last.len,
+                        at: last.at + last.len,
+                        len,
+                    },
+                    _ => CopyKey {
+                        class: (r >> 8) as usize % 2,
+                        to: 1 + (r >> 12) as usize % 3,
+                        from: 10 + (r >> 16) as usize % 2,
+                        offset: (r >> 20) % 256,
+                        at: (r >> 32) % 256,
+                        len,
+                    },
+                };
+                copies.push(key);
+            }
+            let runs = copy_runs_core(n, |i| (copies[i].to, copies[i].at, copies[i].len));
+            let (mut one_by_one, mut joined) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+            for run in runs {
+                let singles: Vec<CopyKey> = run.iter().map(|&i| copies[i]).collect();
+                let mut run = run.clone();
+                let mut out = Vec::new();
+                coalesced(&mut run, |i| copies[i], |first, len| out.push(CopyKey { len, ..copies[first] }));
+                assert!(out.len() <= singles.len(), "case {case}");
+                assert_eq!(
+                    out.iter().map(|c| c.len).sum::<u64>(),
+                    singles.iter().map(|c| c.len).sum::<u64>(),
+                    "case {case}"
+                );
+                apply(&singles, &mut one_by_one);
+                apply(&out, &mut joined);
+            }
+            assert_eq!(one_by_one, joined, "case {case}: {copies:?}");
+        }
+        // Three that continue each other in both buffers become one.
+        let c = |offset, at| CopyKey { class: 0, to: 1, from: 2, offset, at, len: 4 };
+        let copies = [c(8, 0), c(0, 100), c(4, 104), c(12, 4)];
+        let mut run = vec![0, 1, 2, 3];
+        let mut out = Vec::new();
+        coalesced(&mut run, |i| copies[i], |first, len| out.push((first, len)));
+        assert_eq!(out, vec![(0, 8), (1, 8)]);
+    }
+
+    /// The linear grouping `declared_writes` and `closed_ranges` make,
+    /// over plain keys.
+    fn grouped_linear(items: &[(u8, (usize, usize))]) -> Vec<(u8, Vec<(usize, usize)>)> {
+        let mut out: Vec<(u8, Vec<(usize, usize)>)> = Vec::new();
+        for &(key, range) in items {
+            match out.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, ranges)) => {
+                    if !ranges.contains(&range) {
+                        ranges.push(range);
+                    }
+                }
+                None => out.push((key, vec![range])),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn hashed_grouping_matches_the_linear_one() {
+        let mut seed = 0x0123_4567_89AB_CDEFu64;
+        for case in 0..2000 {
+            let n = (xorshift(&mut seed) % 200) as usize;
+            let items: Vec<(u8, (usize, usize))> = (0..n)
+                .map(|_| {
+                    let r = xorshift(&mut seed);
+                    let a = (r % 16) as usize * 64;
+                    ((r >> 8) as u8 % 7, (a, a + 64 * (1 + (r >> 16) as usize % 3)))
+                })
+                .collect();
+            let mut hashed = Grouped::new();
+            let mut values = Vec::new();
+            for &(key, range) in &items {
+                hashed.add(key, || {
+                    values.push(key);
+                    key
+                }, range);
+            }
+            assert_eq!(hashed.out, grouped_linear(&items), "case {case}");
+            // The value is made once per key, when the key first comes.
+            let mut firsts: Vec<u8> = Vec::new();
+            for &(key, _) in &items {
+                if !firsts.contains(&key) {
+                    firsts.push(key);
+                }
+            }
+            assert_eq!(values, firsts, "case {case}");
+        }
+    }
+}
+
 /// The report's line of the copy queue, per frame: copies and
 /// megabytes by [`CopyClass`], lists and fence signals, and the host
 /// submissions put behind it ([`Host::behind_copies`]) with those it had
@@ -609,6 +828,11 @@ pub(crate) fn copy_line(frames: f64) {
     let waits = COPY_WAITS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
+    }
+    {
+        let all = (0..COPY_CLASSES).fold([0u64; 2], |a, k| [a[0] + c[2 * k], a[1] + c[2 * k + 1]]);
+        let heap = [c[2 * CopyClass::Heap as usize], c[2 * CopyClass::Heap as usize + 1]];
+        crate::perf1::copy_queue(all, heap, c[COPY_LIST_COUNT], c[COPY_SIGNAL_COUNT], waits);
     }
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
@@ -1657,6 +1881,7 @@ fn presents_ahead_line() {
         return;
     }
     let n = p.presents as f64;
+    crate::perf1::presents(p.presents, p.air, p.call, p.land);
     tracing::debug!(
         "presents sent ahead: {} since the last line; earlier presents the card had not finished at each: {:.2} on \
          average, {} at most; the swap chain's Present call {:.2} ms on average, {:.1} ms the longest; from that call \
@@ -1687,9 +1912,11 @@ static CARD_CLOCK_WATCHED: [std::sync::atomic::AtomicBool; 2] =
 /// `None`, with no line, while the clock's threads do not watch both queues
 /// ([`CARD_CLOCK_WATCHED`]).
 fn card_clock_line(frames: f64, ms: f64) -> Option<f64> {
-    let [idle, behind, stood, both, graphics, compute] =
-        CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
-    if !CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed)) {
+    let raw = CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let watched = CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed));
+    crate::perf1::card_clock(&raw, watched);
+    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
+    if !watched {
         return None;
     }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
@@ -6410,6 +6637,77 @@ fn late_line(frames: f64) {
     }
 }
 
+/// Ranges grouped by a key, in the order the keys first come, each group
+/// with the value its key first came with and its ranges in the order they
+/// first come, without repeats: what [`declared_writes`] and
+/// [`closed_ranges`] build with a linear search of the groups and of each
+/// group's ranges, with hashed lookups (`LARP_PERF1_SUBMIT`, `crate::perf1`).
+struct Grouped<K, V> {
+    at: FastMap<K, usize>,
+    seen: FastSet<(usize, usize, usize)>,
+    out: Vec<(V, Vec<(usize, usize)>)>,
+}
+
+impl<K: Copy + Eq + std::hash::Hash, V> Grouped<K, V> {
+    fn new() -> Self {
+        Grouped { at: FastMap::default(), seen: FastSet::default(), out: Vec::new() }
+    }
+
+    fn add(&mut self, key: K, value: impl FnOnce() -> V, range: (usize, usize)) {
+        let group = match self.at.get(&key) {
+            Some(&group) => group,
+            None => {
+                self.out.push((value(), Vec::new()));
+                self.at.insert(key, self.out.len() - 1);
+                self.out.len() - 1
+            }
+        };
+        if self.seen.insert((group, range.0, range.1)) {
+            self.out[group].1.push(range);
+        }
+    }
+}
+
+/// [`declared_writes`] with [`Grouped`] (`LARP_PERF1_SUBMIT`): the same
+/// groups and ranges in the same order.
+fn declared_writes_hashed(runs: &[&HostList]) -> Vec<Declared> {
+    let mut back = Grouped::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            if let Step::GpuWrite(shadow, address, len) = step {
+                back.add(std::sync::Arc::as_ptr(shadow) as usize, || shadow.clone(), (*address, *address + *len));
+            }
+        }
+        for (shadow, address, len) in list.card_declared.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            back.add(std::sync::Arc::as_ptr(shadow) as usize, || shadow.clone(), (*address, *address + *len));
+        }
+    }
+    back.out
+}
+
+/// [`closed_ranges`] with [`Grouped`] (`LARP_PERF1_SUBMIT`): the same
+/// groups and ranges in the same order.
+fn closed_ranges_hashed(runs: &[&HostList]) -> Vec<Closed> {
+    let mut out = Grouped::new();
+    for list in runs {
+        for (copy, address, len, from) in list.card_closed.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let key = (std::sync::Arc::as_ptr(copy) as usize, std::sync::Arc::as_ptr(from) as usize);
+            out.add(key, || (copy.clone(), from.clone()), (*address, *address + *len));
+        }
+    }
+    out.out.into_iter().map(|((copy, from), ranges)| (copy, ranges, from)).collect()
+}
+
+/// [`declared_writes`], or with `LARP_PERF1_SUBMIT` [`declared_writes_hashed`].
+fn declared(runs: &[&HostList]) -> Vec<Declared> {
+    if crate::perf1::submit() { declared_writes_hashed(runs) } else { declared_writes(runs) }
+}
+
+/// [`closed_ranges`], or with `LARP_PERF1_SUBMIT` [`closed_ranges_hashed`].
+fn closed(runs: &[&HostList]) -> Vec<Closed> {
+    if crate::perf1::submit() { closed_ranges_hashed(runs) } else { closed_ranges(runs) }
+}
+
 /// The ranges the shaders of `runs` may write, per host copy, as declared.
 /// One list's lock at a time: a submission may name a list twice.
 fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
@@ -6873,7 +7171,7 @@ impl Host {
     /// Unified path (`LARP_OPT_COPY_BATCH`): drains disjoint `pieces_send`,
     /// `small_send` (non-readback), and `heapfeed` copies into a single
     /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
-    fn small_and_heap_send(&self, number: u64) {
+    fn small_and_heap_send(&self, number: u64, queue: usize) {
         let _zone = larp_tracy::zone!("small_and_heap_send");
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
@@ -6928,7 +7226,18 @@ impl Host {
                     });
                 }
             }
-            self.copy_send_refs(number, &copies);
+            // perf1: on the submission's own graphics queue, where it is small.
+            let mut on_graphics = queue == crate::queues::GRAPHICS && pieces.is_empty() && crate::perf1::feed_graphics();
+            if on_graphics && copies.iter().map(|c| c.len).sum::<u64>() > crate::perf1::feed_graphics_max() {
+                crate::perf1::graphics_fell_back();
+                on_graphics = false;
+            }
+            if !on_graphics || !self.copies_on_graphics(number, &copies) {
+                if on_graphics {
+                    crate::perf1::graphics_fell_back();
+                }
+                self.copy_send_refs(number, &copies);
+            }
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -7156,50 +7465,10 @@ impl Host {
         if runs.is_empty() {
             return;
         }
+        // SAFETY (each call): an open list of ours and live buffers.
         let emit_run = |list: &ID3D12GraphicsCommandList,
                         run: &mut [usize],
-                        local: &mut [u64; 2 * COPY_CLASSES]| unsafe {
-            if opt {
-                if run.len() > 2 {
-                    run.sort_unstable_by_key(|&i| {
-                        let c = &copies[i];
-                        (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at)
-                    });
-                }
-                let mut i = 0;
-                while i < run.len() {
-                    let first = &copies[run[i]];
-                    let mut len = first.len;
-                    let to_raw = first.to.as_raw();
-                    let from_raw = first.from.as_raw();
-                    while i + 1 < run.len() {
-                        let next = &copies[run[i + 1]];
-                        if next.class as usize == first.class as usize
-                            && next.to.as_raw() == to_raw
-                            && next.from.as_raw() == from_raw
-                            && first.at + len == next.at
-                            && first.offset + len == next.offset
-                        {
-                            len += next.len;
-                            i += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    list.CopyBufferRegion(first.to, first.at, first.from, first.offset, len);
-                    local[2 * first.class as usize] += 1;
-                    local[2 * first.class as usize + 1] += len;
-                    i += 1;
-                }
-            } else {
-                for &idx in run.iter() {
-                    let copy = &copies[idx];
-                    list.CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
-                    local[2 * copy.class as usize] += 1;
-                    local[2 * copy.class as usize + 1] += copy.len;
-                }
-            }
-        };
+                        local: &mut [u64; 2 * COPY_CLASSES]| unsafe { record_run(list, copies, run, opt, local) };
         let mut first_list: Option<Small> = None;
         if opt && runs.len() > 1 {
             let Some((lease, list)) = self.copy_list() else {
@@ -7277,6 +7546,104 @@ impl Host {
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
             COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// `LARP_PERF1_FEED_GRAPHICS` (`crate::perf1`): `copies` (the fed
+    /// heap's, buffer objects' and taken buffers', no pieces) go to the
+    /// graphics queue ahead of graphics-queue submission `number`, in one
+    /// small list, in place of the copy queue: the submission's lists then
+    /// need no wait for the copy queue. The same runs as [`copy_send`]
+    /// gives them ([`copy_runs`], coalesced), with enhanced barriers: copies
+    /// of earlier sends before these (as the copy queue ran its calls in
+    /// order), each run before the next, and these before everything after
+    /// them on the queue. The queue goes behind what the copy queue was
+    /// sent before (a byte written there may be written again here), and
+    /// the send is marked for the compute queue's lists as the layer's
+    /// other graphics-queue sends are ([`Host::sends_signal`]).
+    ///
+    /// `false`, with nothing sent, where the list has no enhanced barriers
+    /// (the caller sends them to the copy queue then) or no list is had.
+    fn copies_on_graphics(&self, number: u64, copies: &[CopyRef<'_>]) -> bool {
+        static NO_BARRIERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if copies.is_empty() {
+            return true;
+        }
+        if NO_BARRIERS.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some((lease, list)) = self.small_list() else {
+            return false;
+        };
+        let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() else {
+            if !NO_BARRIERS.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "perf1: the host's lists have no enhanced barriers; LARP_PERF1_FEED_GRAPHICS leaves the copies on the \
+                     copy queue"
+                );
+            }
+            // SAFETY: an open list of ours, with nothing recorded.
+            let _ = unsafe { list.Close() };
+            keep_small(number, (lease, list), Vec::new());
+            return false;
+        };
+        self.behind_copies(crate::queues::GRAPHICS);
+        self.sends_made.store(true, Ordering::Relaxed);
+        let mut runs = copy_runs(copies);
+        let global = |sync_before, access_before, sync_after, access_after| D3D12_GLOBAL_BARRIER {
+            SyncBefore: sync_before,
+            SyncAfter: sync_after,
+            AccessBefore: access_before,
+            AccessAfter: access_after,
+        };
+        let copy_to_copy =
+            global(D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST);
+        let copy_to_all = global(
+            D3D12_BARRIER_SYNC_COPY,
+            D3D12_BARRIER_ACCESS_COPY_DEST,
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_ACCESS_VERTEX_BUFFER
+                | D3D12_BARRIER_ACCESS_CONSTANT_BUFFER
+                | D3D12_BARRIER_ACCESS_INDEX_BUFFER
+                | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                | D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+                | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT
+                | D3D12_BARRIER_ACCESS_COPY_SOURCE
+                | D3D12_BARRIER_ACCESS_COPY_DEST,
+        );
+        let group = |barrier: &D3D12_GLOBAL_BARRIER| D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: barrier },
+        };
+        crate::cardzones::layer(&list, true, "layer: copies of the fed heap and objects (perf1)");
+        let mut local = [0u64; 2 * COPY_CLASSES];
+        // SAFETY: the list is open on this thread's allocator; the buffers
+        // stay alive until `number` has finished (the caller retires them so),
+        // and this list runs ahead of it on the same queue.
+        let sent = unsafe {
+            crate::submitzones::host(|| -> windows::core::Result<()> {
+                list7.Barrier(&[group(&copy_to_copy)]);
+                for (i, run) in runs.iter_mut().enumerate() {
+                    if i > 0 {
+                        list7.Barrier(&[group(&copy_to_copy)]);
+                    }
+                    record_run(&list, copies, run, true, &mut local);
+                }
+                list7.Barrier(&[group(&copy_to_all)]);
+                crate::cardzones::layer_close(&list);
+                list.Close()?;
+                self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                Ok(())
+            })
+        };
+        if let Err(e) = sent {
+            fail(format_args!("copies could not be sent on the graphics queue ({e})"));
+        }
+        self.card_sent(crate::queues::GRAPHICS);
+        keep_small(number, (lease, list), Vec::new());
+        let (n, bytes) = (0..COPY_CLASSES).fold((0, 0), |(n, b), k| (n + local[2 * k], b + local[2 * k + 1]));
+        crate::perf1::on_graphics(n, bytes);
+        true
     }
 
     /// Host queue `queue` runs nothing sent to it from here on before the
@@ -9941,7 +10308,11 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
+        // (With `LARP_PERF1_SUBMIT` a set of the fast hasher: std's takes a
+        // thread local for its keys, std's guard on windows-gnu, and SipHash.)
+        let fast_set = crate::perf1::submit();
+        let mut sent_objects = (!fast_set).then(std::collections::HashSet::new);
+        let mut sent_fast: FastSet<usize> = FastSet::default();
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
             // barriers, in the order of submission.
@@ -9949,7 +10320,11 @@ impl Host {
             crate::barriers::submitted(l);
             let used = l.take_open_uses();
             for object in used.iter().filter(|o| o.in_class()) {
-                if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
+                let first = match sent_objects.as_mut() {
+                    Some(set) => set.insert(std::sync::Arc::as_ptr(object)),
+                    None => sent_fast.insert(std::sync::Arc::as_ptr(object) as usize),
+                };
+                if !first {
                     continue;
                 }
                 crate::bufobj::lock_event(object);
@@ -9968,7 +10343,7 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         if crate::perf_flags::opt_copy_batch() {
-            self.small_and_heap_send(this_submission);
+            self.small_and_heap_send(this_submission, queue);
         } else {
             if crate::shadow::owned_sends_waiting() {
                 self.small_send(this_submission);
@@ -10028,8 +10403,8 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
-            let back = declared_writes(runs);
-            let closed = closed_ranges(runs);
+            let back = declared(runs);
+            let closed = closed(runs);
             let backs: Vec<(usize, usize)> = runs
                 .iter()
                 .flat_map(|l| {
@@ -10226,7 +10601,7 @@ impl Host {
         if let Some(card) = &card {
             self.card_back(card, &mut submitted, &mut std::collections::HashSet::new());
         }
-        let back = declared_writes(runs);
+        let back = declared(runs);
         hand_back(&back);
         if let Some(card) = card {
             self.card_done(card);
@@ -13239,9 +13614,9 @@ impl Meter {
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
-        let [cpu, gpu] = [0, 1].map(|i| {
-            SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
-        });
+        let [cpu_us, gpu_us] = [0, 1].map(|i| SUBMISSION_US[i].swap(0, Ordering::Relaxed));
+        crate::perf1::submission(cpu_us, gpu_us);
+        let [cpu, gpu] = [cpu_us, gpu_us].map(|us| us as f64 / 1000.0 / frames);
         let [copy_ms, copy_mb] = [0, 1].map(|i| {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
             PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
@@ -13520,6 +13895,7 @@ impl Meter {
                 tracing::info!("{}", card_memory_line(groups));
             }
             crate::reflex::line();
+            crate::perf1::line(line_frames);
             crate::pipeline::title_makes_line();
             crate::cardzones::report();
             crate::shadow::memory_line();

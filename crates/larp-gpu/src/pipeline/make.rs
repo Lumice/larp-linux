@@ -1840,6 +1840,7 @@ fn workers() -> bool {
                 builder = builder.stack_size(stack);
             }
             let spawned = builder.spawn(move || {
+                    crate::perf1::thread_is(crate::perf1::PIPELINES);
                     let mut raised: Option<bool> = None;
                     loop {
                         if leaves(i, steady, holding_input()) {

@@ -192,6 +192,7 @@ pub(crate) fn presented(call_us: u64) {
     for (to, from) in sums.iter_mut().zip(&SUMS) {
         *to = [from[0].swap(0, Relaxed), from[1].swap(0, Relaxed)];
     }
+    crate::perf1::hitch_frame(&sums);
     if before == 0 {
         return;
     }

@@ -84,6 +84,38 @@ pub(crate) enum Kind {
     Host,
 }
 
+/// The places' names for the perf1 counters' line (`crate::perf1`), by
+/// [`Place`] as a number.
+pub(crate) const NAMES: [&str; 26] = [
+    "the submission lock",
+    "plan_card_order",
+    "late_blocked",
+    "sweep",
+    "make_waiting",
+    "the write-watch asking",
+    "steps",
+    "preludes",
+    "flushes",
+    "snapshots",
+    "pieces_send",
+    "texture_send",
+    "small_send",
+    "card_before",
+    "execute and signal",
+    "after the send",
+    "waited-for submission",
+    "the title's ExecuteCommandLists (outside the rest)",
+    "execute_late: join",
+    "execute_late: under 256 lists",
+    "land",
+    "release_held",
+    "the title's present (outside the rest)",
+    "the title's queue Signal",
+    "the title's queue Wait",
+    "frame event wait",
+];
+const _: () = assert!(Place::FrameWait as usize + 1 == NAMES.len() && NAMES.len() <= crate::perf1::PLACES);
+
 thread_local! {
     /// The zone of the stage this thread is in.
     static STAGE: RefCell<Option<Zone>> = const { RefCell::new(None) };
@@ -129,30 +161,36 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
+    /// The place the perf1 counters' stage timer was in before
+    /// (`crate::perf1::stage_in`).
+    p1: u8,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
+    let p1 = crate::perf1::stage_in(place as u8);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, p1 };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, p1 }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
+    let p1 = crate::perf1::stage_in(Place::Lock as u8);
     if !larp_tracy::ON {
-        return Opened { zone: None, outer: None };
+        return Opened { zone: None, outer: None, p1 };
     }
     let zone = larp_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer }
+    Opened { zone: Some(zone), outer, p1 }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
+        crate::perf1::stage_out(self.p1);
         if !larp_tracy::ON {
             return;
         }
@@ -167,6 +205,7 @@ impl Drop for Opened {
 
 /// The next stage of a submission (or the next part of a place).
 pub(crate) fn to(place: Place) {
+    crate::perf1::stage_to(place as u8);
     if !larp_tracy::ON {
         return;
     }

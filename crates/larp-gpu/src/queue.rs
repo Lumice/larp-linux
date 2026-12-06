@@ -689,6 +689,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
+    crate::perf1::thread_is(crate::perf1::SUBMITS);
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
@@ -1294,7 +1295,12 @@ mod tests {
     fn suspend_and_resume_are_in_the_newer_table() {
         let newer = queue_table(true);
         assert_eq!(newer[0xb8 / 8], suspend as *const ());
-        assert_eq!(newer[0xc0 / 8], resume as *const ());
+        // `resume` is a bare `S_OK`: the codegen may give it two addresses
+        // (one per codegen unit), so the slot is called, not compared. The
+        // missing method's stub answers otherwise.
+        // SAFETY: the slot holds a method of this signature.
+        let slot: extern "system" fn(This) -> HRESULT = unsafe { std::mem::transmute(newer[0xc0 / 8]) };
+        assert_eq!(slot(std::ptr::null_mut()), S_OK);
         assert_eq!(resume(std::ptr::null_mut()), S_OK);
     }
 }

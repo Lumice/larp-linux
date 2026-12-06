@@ -123,7 +123,8 @@ pub(crate) struct Timed(Option<(Call, Instant)>);
 /// returns is dropped.
 pub(crate) fn call(what: Call) -> Timed {
     // Also timed for the long frames' lines (`crate::hitch`).
-    if !(crate::cardzones::times() || crate::hitch::on()) || INSIDE.replace(true) {
+    // And for the perf1 counters' line (`crate::perf1`).
+    if !(crate::cardzones::times() || crate::hitch::on() || crate::perf1::counters()) || INSIDE.replace(true) {
         return Timed(None);
     }
     match what {
@@ -145,6 +146,7 @@ impl Drop for Timed {
             Call::Present => crate::hitch::presented(us),
             Call::EventPoll | Call::EventWait => crate::hitch::add_us(crate::hitch::Part::FrameEvent, us),
         }
+        crate::perf1::call(what as usize, us);
         if !crate::cardzones::times() {
             return;
         }
@@ -157,6 +159,7 @@ impl Drop for Timed {
 
 /// A wait for a frame event slept `us` microseconds.
 pub(crate) fn slept(us: u64) {
+    crate::perf1::slept(us);
     if us > 0 && crate::cardzones::times() {
         SLEPT[0].fetch_add(1, Relaxed);
         SLEPT[1].fetch_add(us, Relaxed);
