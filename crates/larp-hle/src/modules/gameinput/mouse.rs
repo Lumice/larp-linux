@@ -2238,12 +2238,20 @@ pub fn handle_window_message(
             }
             false
         }
+        // F10 (larp's settings menu) comes as a system key (WM_SYSKEYDOWN),
+        // which the WM_KEYDOWN arm below never sees: it releases the mouse
+        // here (ours, from linux-memleak2 9758871).
+        wm::WM_SYSKEYDOWN if wparam == 0x79 /* VK_F10 */ => {
+            set_capture(hwnd, false);
+            false
+        }
         wm::WM_KEYDOWN => {
             // F10 releases mouse capture cleanly; F5 toggles force on-foot mode,
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if wparam == 0x79 /* VK_F10 */ {
+            // F4: the ViceMenu of LARP_MODS_DIR takes the pointer (ours).
+            if wparam == 0x79 /* VK_F10 */ || wparam == 0x73 /* VK_F4 */ {
                 set_capture(hwnd, false);
             } else if !is_repeat
                 && !crate::settings::is_open()
