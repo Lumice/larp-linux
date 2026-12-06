@@ -144,7 +144,7 @@ impl Drop for Taken {
     }
 }
 
-thread_local! {
+larp_core::fast_local! {
     static TAKEN: RefCell<Taken> = const { RefCell::new(Taken { frame: 0, by_kind: [Vec::new(), Vec::new()] }) };
 }
 

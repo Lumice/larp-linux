@@ -116,7 +116,7 @@ pub(crate) const NAMES: [&str; 26] = [
 ];
 const _: () = assert!(Place::FrameWait as usize + 1 == NAMES.len() && NAMES.len() <= crate::perf1::PLACES);
 
-thread_local! {
+larp_core::fast_local! {
     /// The zone of the stage this thread is in.
     static STAGE: RefCell<Option<Zone>> = const { RefCell::new(None) };
 }

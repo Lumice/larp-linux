@@ -8,7 +8,7 @@ enum Step {
     Copied,
 }
 
-thread_local! {
+larp_core::fast_local! {
     static SPINS: Cell<u32> = const { Cell::new(0) };
     static STEPS: RefCell<Option<Sender<(Step, Sender<()>)>>> = const { RefCell::new(None) };
 }

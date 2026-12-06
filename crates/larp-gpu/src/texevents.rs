@@ -1119,7 +1119,7 @@ fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 /// One event at a time: its registry decision, host texture and upload.
 static EVENT: Mutex<()> = Mutex::new(());
 
-thread_local! {
+larp_core::fast_local! {
     static READ: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -2835,7 +2835,7 @@ static ANY_FED: AtomicBool = AtomicBool::new(false);
 /// to Map).
 const READ_LOCK: u8 = 1;
 
-thread_local! {
+larp_core::fast_local! {
     /// The mode of the lock `tex_unlock` is closing on this thread (0:
     /// none): the detour in `apps/larp` `hooks.rs` leaves it for the
     /// Unmap the function makes.
@@ -4745,7 +4745,7 @@ pub mod mips {
         add(N::LowerSaved, delta.unsigned_abs());
     }
 
-    thread_local! {
+    larp_core::fast_local! {
         static EXPIRING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 

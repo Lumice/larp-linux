@@ -33,7 +33,7 @@ struct Site {
 
 static SITES: Mutex<Vec<Site>> = Mutex::new(Vec::new());
 
-thread_local! {
+larp_core::fast_local! {
     /// The calls under way on this thread: site, return address, rcx.
     static UNDER_WAY: RefCell<Vec<(usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
 }

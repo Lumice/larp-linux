@@ -851,7 +851,7 @@ struct WideBatch {
     jobs: std::collections::VecDeque<Job>,
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// This thread's calls of [`wide`] are counted apart ([`wide_behind`]).
     static WIDE_BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -3460,7 +3460,7 @@ impl Found {
 /// Answers a thread keeps at a time.
 const KEPT: usize = 4;
 
-thread_local! {
+larp_core::fast_local! {
     /// The thread's kept answers and the place of the next one.
     static KEPT_ANSWERS: std::cell::RefCell<(Vec<Kept>, usize)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
 }

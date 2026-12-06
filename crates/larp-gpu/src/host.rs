@@ -61,7 +61,7 @@ struct TargetViews {
     dsvs: ID3D12DescriptorHeap,
 }
 
-thread_local! {
+larp_core::fast_local! {
     static TARGET_VIEWS: std::cell::OnceCell<TargetViews> = const { std::cell::OnceCell::new() };
 }
 
@@ -405,7 +405,7 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
     if n == 1 {
         return vec![vec![0]];
     }
-    thread_local! {
+    larp_core::fast_local! {
         static COPY_RUNS_SCRATCH: std::cell::RefCell<(
             Vec<(usize, u64, u64, u32)>,
             Vec<u8>,
@@ -5374,7 +5374,7 @@ enum Planned {
     Wait(usize, usize, usize),
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// The card copies of the submission the thread prepares, sent in a
     /// list of their own right behind the send-up of host copies' changes
     /// and ahead of the submission's lists ([`Host::card_before`]).
@@ -10090,7 +10090,7 @@ impl Host {
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
         // Reuse the submitting thread's `Batch` capacity across submissions.
-        thread_local! {
+        larp_core::fast_local! {
             static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
         }
         let mut batch = BATCH_POOL.with(|b| std::mem::take(&mut *b.borrow_mut()));
@@ -10104,7 +10104,7 @@ impl Host {
         // (`crate::watch::ask_once`): per copy, the span of its refreshed
         // ranges.
         {
-            thread_local! {
+            larp_core::fast_local! {
                 static ASK_SCRATCH: std::cell::RefCell<(FastMap<usize, (usize, usize)>, Vec<(usize, usize)>)> =
                     std::cell::RefCell::new((FastMap::default(), Vec::new()));
             }

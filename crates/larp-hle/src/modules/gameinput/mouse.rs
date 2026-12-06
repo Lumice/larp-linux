@@ -1208,7 +1208,7 @@ fn load_config() -> Arc<Bindings> {
     if !STORE_INIT.load(Ordering::Acquire) {
         let _ = store();
     }
-    thread_local! {
+    larp_core::fast_local! {
         static CACHE: std::cell::RefCell<Option<(u64, Arc<Bindings>)>> = const { std::cell::RefCell::new(None) };
     }
     let rev = CONFIG_REV.load(Ordering::Acquire);

@@ -797,7 +797,7 @@ pub(crate) mod drawstat {
     /// The fewest dynamic slots free after some were taken (`u64::MAX`:
     /// none taken), since the last report.
     static FEWEST_FREE: AtomicU64 = AtomicU64::new(u64::MAX);
-    thread_local! {
+    larp_core::fast_local! {
         static LOCAL: [Cell<u64>; N] = const { [const { Cell::new(0) }; N] };
     }
     /// A moment to measure ticks against.
@@ -2755,7 +2755,7 @@ impl<T> CopyMemo<T> {
     }
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// Address of the `HostList` whose draw/dispatch this thread is binding
     /// (`draw::State::bind`), or 0 outside a bind scope.
     static MEMO_LIST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

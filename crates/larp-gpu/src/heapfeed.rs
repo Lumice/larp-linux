@@ -742,7 +742,7 @@ fn program_words(program: Option<Program>) -> String {
 }
 
 #[cfg(feature = "diagnostics")]
-thread_local! {
+larp_core::fast_local! {
     /// With the check: the program whose stage this thread binds
     /// ([`Binding`]).
     static PROGRAM: std::cell::Cell<Option<Program>> = const { std::cell::Cell::new(None) };

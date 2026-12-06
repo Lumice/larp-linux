@@ -566,7 +566,7 @@ struct Keeping {
     below_trim: usize,
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// The keep-enqueue this thread is in, until the nested enqueue takes
     /// it or the outer function returns.
     static KEEPING: Cell<Option<Keeping>> = const { Cell::new(None) };

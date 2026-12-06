@@ -603,7 +603,7 @@ impl Reader {
     }
 }
 
-thread_local! {
+larp_core::fast_local! {
     static READER: RefCell<Reader> = const { RefCell::new(Reader::new()) };
 }
 

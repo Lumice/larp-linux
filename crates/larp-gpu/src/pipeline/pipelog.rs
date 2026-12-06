@@ -107,7 +107,7 @@ pub(super) struct Probe {
     pub(super) translate_wait_us: u64,
 }
 
-thread_local! {
+larp_core::fast_local! {
     static PROBE: Cell<Option<Probe>> = const { Cell::new(None) };
 }
 

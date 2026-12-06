@@ -474,7 +474,7 @@ pub(super) fn recorded(last: &HostList, copies: Vec<Copy>, frame: u64) {
 
 /// The hash of the object's title memory now; `None` if not readable.
 fn title_hash(rb: &Readback) -> Option<[u8; 32]> {
-    thread_local! {
+    larp_core::fast_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     SCRATCH.with(|s| {

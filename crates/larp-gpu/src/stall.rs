@@ -128,7 +128,7 @@ fn coarse() -> u64 {
 }
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
-thread_local! {
+larp_core::fast_local! {
     /// This thread's slot (`u32::MAX`: none yet; `SLOTS`: none left).
     static MINE: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
 }

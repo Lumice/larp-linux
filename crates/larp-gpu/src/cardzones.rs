@@ -143,7 +143,7 @@ pub(crate) fn frame() {
     }
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// What the title is recording on this thread ([`title_records`]).
     static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
@@ -375,7 +375,7 @@ pub(crate) struct Layer {
     sent: Sending,
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// The layer's own lists recorded on this thread for the submission
     /// it prepares, in the order they were closed ([`layers_sent`] takes
     /// them).
@@ -491,7 +491,7 @@ impl Sending {
     }
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// How the submission this thread prepares was sent, from its first
     /// lists' send on.
     static SENT: Cell<Sending> = const { Cell::new(Sending { submission: 0, clock: 0, behind: 0 }) };

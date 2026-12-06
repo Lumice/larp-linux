@@ -298,7 +298,7 @@ pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
 /// pipeline, and since when (`crate::host::now_us`).
 static CALLS: Mutex<Vec<(u32, &'static str, String, u64)>> = Mutex::new(Vec::new());
 
-thread_local! {
+larp_core::fast_local! {
     /// The pipeline this thread is making (its shaders), for [`CALLS`].
     static LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -392,7 +392,7 @@ fn header(blob: &[u8]) -> [u8; HEADER] {
     header
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// The bytes of the blob of the last pipeline [`pipeline`] created on
     /// this thread, from its blob or anew ([`take_blob_bytes`]).
     static BLOB_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -406,7 +406,7 @@ pub(crate) fn take_blob_bytes() -> u64 {
     BLOB_BYTES.replace(0)
 }
 
-thread_local! {
+larp_core::fast_local! {
     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
