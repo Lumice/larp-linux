@@ -116,6 +116,8 @@ impl Store {
         Self { entries, pending: Arc::default() }
     }
 
+    // The pass-over test reads entry_bytes (it also gives the prewarm the size); this one is the tests'.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn on_disk(&self, name: &str) -> bool {
         if self.pending.lock().unwrap_or_else(|e| e.into_inner()).contains_key(name) {
             return true;

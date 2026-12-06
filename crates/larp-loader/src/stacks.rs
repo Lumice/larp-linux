@@ -674,7 +674,7 @@ mod tests {
     /// kernel32's own export table names one of its functions.
     #[test]
     fn exports_name_a_system_function() {
-        let f = GetCurrentThreadId as usize;
+        let f = GetCurrentThreadId as *const () as usize;
         // The import may be a thunk in our image; take the function the
         // system resolves instead.
         let mut exports = Exports::default();
@@ -702,7 +702,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         static STOP: AtomicBool = AtomicBool::new(false);
         static ID: AtomicU32 = AtomicU32::new(0);
-        let base = module_base(title_frames_keep_their_registers as usize).expect("our image");
+        let base = module_base(title_frames_keep_their_registers as *const () as usize).expect("our image");
         let size = read::<u32>(base + 0x3c)
             .and_then(|nt| read::<u32>(base + nt as usize + 0x50))
             .expect("SizeOfImage");

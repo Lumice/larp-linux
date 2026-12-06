@@ -591,7 +591,8 @@ mod tests {
         use std::collections::{BTreeMap, HashMap};
         let Ok(dir) = std::env::var("LARP_TEST_PIPELINE_CACHE") else { return };
         super::super::blobs::use_pipeline_cache(dir.into());
-        let list = super::super::created::list();
+        let mut list = Vec::new();
+        super::super::created::visit_list(|listed| list.push(listed));
         let bytes = super::super::created::container_bytes();
         let mut stored = super::super::created::ListedShaders::new(&bytes);
         let mut writes: HashMap<String, bool> = HashMap::new();

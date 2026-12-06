@@ -262,7 +262,7 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+mod parse_tests {
     use super::parse_stall_s;
 
     #[test]
