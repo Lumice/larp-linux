@@ -13026,6 +13026,28 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    /// With `LARP_SWAP_AT_WINDOW` (`crate::planes::swap_at_window`): the
+    /// window's client size last read that was not empty, and when it was
+    /// last read.
+    window: Option<(u32, u32)>,
+    window_read: Option<std::time::Instant>,
+}
+
+impl Presenter {
+    /// The size the swap chain's buffers should have for a title picture of
+    /// `picture` (its largest plane): the window's client size with
+    /// `LARP_SWAP_AT_WINDOW`, read again at most every 250 ms, else the
+    /// picture's ([`crate::planes::swap_size`]).
+    fn size_for(&mut self, picture: (u32, u32)) -> (u32, u32) {
+        let at_window = crate::planes::swap_at_window();
+        if at_window && self.window_read.is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250)) {
+            self.window_read = Some(std::time::Instant::now());
+            if let Some(size) = client_size(self.hwnd) {
+                self.window = Some(size);
+            }
+        }
+        crate::planes::swap_size(picture, self.window, at_window)
+    }
 }
 
 /// The profiler's plots (`larp_tracy`), at each present: the frame's
@@ -13966,16 +13988,12 @@ impl Host {
             })
             .collect();
         let own = (desc.Width as u32, desc.Height);
-        let (width, height) = crate::output_mode::for_planes(own, over.iter().map(|p| (p.2, p.3)));
+        let picture = crate::output_mode::for_planes(own, over.iter().map(|p| (p.2, p.3)));
         if larp_core::NATIVE_OUTPUT.get() == Some(&own) {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| println!("resolution     title presented a {}x{} primary plane", own.0, own.1));
         }
-        // The first plane is copied where it has the picture's size and no
-        // exposure adjustment is active; otherwise it is drawn through `planes`.
-        let whole = own == (width, height)
-            && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport([width, height]).is_none();
+        let (width, height) = picture;
         if !over.is_empty() {
             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !ONCE.swap(true, Ordering::Relaxed) {
@@ -14020,6 +14038,32 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
+        // The swap chain's size: the picture's, or the window's
+        // (`LARP_SWAP_AT_WINDOW`).
+        let (width, height) = p.size_for(picture);
+        if (width, height) != picture {
+            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            static LAST: Mutex<Option<((u32, u32), (u32, u32))>> = Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != Some((picture, (width, height))) && SAID.fetch_add(1, Ordering::Relaxed) < 16 {
+                *last = Some((picture, (width, height)));
+                tracing::info!(
+                    window = format_args!("{width}x{height}"),
+                    picture = format_args!("{}x{}", picture.0, picture.1),
+                    first_plane = format_args!("{}x{}", own.0, own.1),
+                    over = ?over.iter().map(|plane| format!("{}x{}", plane.2, plane.3)).collect::<Vec<_>>(),
+                    frame,
+                    "present: swap chain at the window's size (LARP_SWAP_AT_WINDOW); each plane is scaled once into \
+                     it (said at each change of sizes, up to 16 times)"
+                );
+            }
+        }
+        // The first plane is copied where it has the swap chain's size and
+        // no exposure adjustment is active; otherwise it is drawn through
+        // `planes` (stretched where it has another size).
+        let whole = own == (width, height)
+            && !crate::planes::exposure_active()
+            && crate::planes::aspect_viewport([width, height]).is_none();
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
@@ -14199,6 +14243,9 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        // With `LARP_SWAP_AT_WINDOW`, made at the window's size at once.
+        let window_size = if crate::planes::swap_at_window() { client_size(hwnd) } else { None };
+        let (width, height) = crate::planes::swap_size((width, height), window_size, window_size.is_some());
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
@@ -14335,6 +14382,8 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                window: window_size,
+                window_read: window_size.map(|_| std::time::Instant::now()),
             })
         }
     }
@@ -14386,6 +14435,34 @@ pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let w = (rc.right - rc.left).max(0) as u32;
     let h = (rc.bottom - rc.top).max(0) as u32;
     (w > 0 && h > 0).then_some([w, h])
+}
+
+/// The size of `hwnd`'s client area in its monitor's pixels (asked as a
+/// thread that knows each monitor's DPI, as [`shown_dpi`]): the size a
+/// swap chain's buffers have when nothing scales them to the window.
+/// `None` for an empty area (a minimized window) or a failed query.
+fn client_size(hwnd: HWND) -> Option<(u32, u32)> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+    }
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR: isize = -4;
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // SAFETY: a plain query of a window of this process; the thread's
+    // context is put back as it was.
+    unsafe {
+        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
+        let mut client = RECT::default();
+        let sized = GetClientRect(hwnd, &mut client);
+        if was != 0 {
+            SetThreadDpiAwarenessContext(was);
+        }
+        let (w, h) = (client.right - client.left, client.bottom - client.top);
+        (sized.is_ok() && w > 0 && h > 0).then_some((w as u32, h as u32))
+    }
 }
 
 /// The DPI of the monitor the picture's window is on, and the height of the

@@ -13,7 +13,12 @@
 //! Here the window's back buffer is the screen: every plane is drawn over
 //! all of it, stretched if it is of another size, the base plane as it is
 //! and each other one, in the order the title gives them, blended over what
-//! is there by its alpha. The blend takes the plane's colours as already
+//! is there by its alpha. A plane larger than the back buffer (with
+//! `LARP_SWAP_AT_WINDOW`, the back buffer has the window's size) is
+//! shrunk with a box of bilinear taps over the source texels each pixel
+//! covers, so thin interface lines and text do not break up; one of its
+//! size or smaller is read with one bilinear tap, as before. The blend
+//! takes the plane's colours as already
 //! weighted by its alpha (one, one minus alpha): that is what blending
 //! interface elements into a cleared target leaves in it.
 //!
@@ -61,8 +66,32 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+float4 sample_plane(float2 uv) {
+    float2 size;
+    plane.GetDimensions(size.x, size.y);
+    // One pixel's step in uv, and the source texels it covers on each axis
+    // (the same everywhere on the full-screen triangle).
+    float2 step = float2(ddx(uv.x), ddy(uv.y));
+    float2 covered = abs(step) * size;
+    // Level 0 is the view's only level: as Sample, without gradients in
+    // flow control.
+    if (covered.x <= 1.001 && covered.y <= 1.001) {
+        return plane.SampleLevel(stretch, uv, 0.0);
+    }
+    // Shrinking: n x n bilinear taps spread evenly over the pixel's
+    // footprint (n = the texels covered, rounded up, 2 to 4 on each axis).
+    uint2 n = (uint2)clamp(ceil(covered), 1.0, 4.0);
+    float4 sum = 0.0;
+    for (uint y = 0; y < n.y; y++) {
+        for (uint x = 0; x < n.x; x++) {
+            float2 at = (float2(x, y) + 0.5) / float2(n) - 0.5;
+            sum += plane.SampleLevel(stretch, uv + at * step, 0.0);
+        }
+    }
+    return sum / float(n.x * n.y);
+}
 float4 texel(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
+    float4 col = sample_plane(c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer
     if ((flags & 2u) != 0u) {
         float3 lin709 = pow(saturate(col.rgb), 2.2);
@@ -414,6 +443,47 @@ pub(crate) fn record(
     true
 }
 
+/// `LARP_SWAP_AT_WINDOW=1` (or `true`, `on`, `yes`): the swap chain's
+/// buffers have the size of the window's client area (in its monitor's
+/// pixels) instead of that of the title's largest plane, and every plane
+/// is scaled once, straight into them ([`record`]). Without it a Series S
+/// picture of 1920x1080 is stretched into a 3840x2160 back buffer (the
+/// size of its interface plane) and the system then shrinks that to a
+/// 2560x1440 window: two resamples. Read once.
+pub(crate) fn swap_at_window() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = switch_on(std::env::var("LARP_SWAP_AT_WINDOW").ok().as_deref());
+        if on {
+            tracing::info!(
+                "present: the swap chain follows the window's size (LARP_SWAP_AT_WINDOW); the title's planes are \
+                 scaled once into it"
+            );
+        }
+        on
+    })
+}
+
+/// A switch variable's value: `1`, `true`, `on` or `yes` (any case) is on.
+fn switch_on(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "on" | "yes"))
+}
+
+/// The largest side a swap chain's buffer may have (D3D12's largest 2D
+/// texture).
+const LARGEST_SIDE: u32 = 16384;
+
+/// The size the swap chain's buffers are made at: the window's client
+/// size (`window`, the last one read that was not empty) when `at_window`,
+/// else, or with no usable window size, the title's `picture` (its largest
+/// plane).
+pub(crate) fn swap_size(picture: (u32, u32), window: Option<(u32, u32)>, at_window: bool) -> (u32, u32) {
+    match window {
+        Some((w, h)) if at_window && (1..=LARGEST_SIDE).contains(&w) && (1..=LARGEST_SIDE).contains(&h) => (w, h),
+        _ => picture,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +501,46 @@ mod tests {
         let uw = aspect_viewport_for([3840, 2160], [3440, 1440]).unwrap();
         assert_eq!(uw.TopLeftY, 0.0);
         assert!((uw.Width - 2857.67).abs() < 1.0);
+    }
+
+    #[test]
+    fn switch_values() {
+        assert!(!switch_on(None));
+        assert!(!switch_on(Some("")));
+        assert!(!switch_on(Some("0")));
+        assert!(!switch_on(Some("off")));
+        assert!(switch_on(Some("1")));
+        assert!(switch_on(Some(" On ")));
+        assert!(switch_on(Some("TRUE")));
+    }
+
+    /// The pass's shader is compiled at run time (`D3DCompile`, the
+    /// d3dcompiler_47.dll beside larp.exe): both stages compile.
+    #[test]
+    fn shader_compiles() {
+        use windows::core::s;
+        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"));
+        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"));
+        assert!(vs.as_ref().is_ok_and(|b| !b.is_empty()), "vertex: {:?}", vs.err());
+        assert!(ps.as_ref().is_ok_and(|b| !b.is_empty()), "pixel: {:?}", ps.err());
+    }
+
+    #[test]
+    fn size_choice() {
+        let series_s = (3840, 2160); // its interface plane; the scene's is 1920x1080
+        let series_x = (3840, 2160);
+        let window = Some((2560, 1440));
+        // Off: the picture's size, whatever the window.
+        assert_eq!(swap_size(series_s, window, false), (3840, 2160));
+        // On: the window's, for either console.
+        assert_eq!(swap_size(series_s, window, true), (2560, 1440));
+        assert_eq!(swap_size(series_x, window, true), (2560, 1440));
+        // A window larger than the picture (a 4K monitor, a 1440p output).
+        assert_eq!(swap_size((2560, 1440), Some((3840, 2160)), true), (3840, 2160));
+        // No window size read, or an empty or impossible one: the picture's.
+        assert_eq!(swap_size(series_s, None, true), series_s);
+        assert_eq!(swap_size(series_s, Some((0, 0)), true), series_s);
+        assert_eq!(swap_size(series_s, Some((2560, 0)), true), series_s);
+        assert_eq!(swap_size(series_s, Some((20000, 1440)), true), series_s);
     }
 }
