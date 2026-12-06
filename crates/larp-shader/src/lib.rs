@@ -113,7 +113,7 @@ pub fn water_fix() -> bool {
 #[cfg(test)]
 mod tests {
     /// Offline A/B over a folder of title containers (`*.cdxil`), not run by default:
-    /// `LARP_CORPUS_DIR=<dir> LARP_CORPUS_OUT=<file> [LARP_WATER_FIX=1] <test exe> --ignored
+    /// `LARP_CORPUS_DIR=<dir> LARP_CORPUS_OUT=<file> [LARP_CORPUS_WAVE=32] [LARP_WATER_FIX=1] <test exe> --ignored
     /// corpus_translations`. Writes one line per container, sorted: its file stem, then the
     /// BLAKE3 of its translation (the whole [`emit::HostShader`]: DXIL and bindings) or
     /// `ERR <reason>`. Two runs' files differ in exactly the translations a switch changes.
@@ -123,6 +123,11 @@ mod tests {
         let dir = std::env::var_os("LARP_CORPUS_DIR").expect("LARP_CORPUS_DIR");
         let out = std::env::var_os("LARP_CORPUS_OUT").expect("LARP_CORPUS_OUT");
         let threads: usize = std::env::var("LARP_CORPUS_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
+        // `LARP_CORPUS_WAVE=32`: translate as for a host of 32-lane waves (NVIDIA), as the
+        // runtime does once it knows its adapter (`larp-gpu` `host.rs`).
+        if let Some(lanes) = std::env::var("LARP_CORPUS_WAVE").ok().and_then(|w| w.parse().ok()) {
+            crate::emit::set_host_max_wave(lanes);
+        }
         let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
             .expect("the corpus folder")
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -152,6 +157,11 @@ mod tests {
         let mut lines = lines.into_inner().unwrap();
         lines.sort();
         std::fs::write(&out, lines.join("\n") + "\n").expect("the output file");
-        eprintln!("{} containers, water fix {}", lines.len(), crate::water_fix());
+        eprintln!(
+            "{} containers, water fix {}, host wave32 {}",
+            lines.len(),
+            crate::water_fix(),
+            crate::emit::host_uses_wave32()
+        );
     }
 }
