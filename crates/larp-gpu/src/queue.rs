@@ -324,7 +324,9 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
-fn drain_held(all: bool) {
+/// `present`: the present's passes call ([`release_held_at_present`]),
+/// for the counts of `crate::perf3`.
+fn drain_held(all: bool, present: bool) {
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
@@ -370,6 +372,7 @@ fn drain_held(all: bool) {
                         // Passed at a present without being met: what the
                         // queue stood at.
                         if all && met.is_none() {
+                            crate::perf3::passed_unmet();
                             static SEEN: AtomicU64 = AtomicU64::new(0);
                             if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
                                 tracing::warn!(
@@ -381,6 +384,29 @@ fn drain_held(all: bool) {
                         }
                     }
                     Held::Run(lists, order, after) => {
+                        // perf3 (`LARP_PERF3_MERGE`): the parts behind this
+                        // one whose waits memory meets now go with it, as
+                        // one host submission (sent ahead only); counted
+                        // either way.
+                        let late = crate::host::late();
+                        let mut part = (lists, order, after);
+                        let folded = crate::perf3::fold(
+                            &mut *held,
+                            &mut part,
+                            if late { crate::perf3::merge() } else { crate::perf3::Merge::Off },
+                            |h| match h {
+                                Held::Value(wait) => crate::perf3::Next::Value(wait.met()),
+                                Held::Run(..) => crate::perf3::Next::Run,
+                                Held::Wait(..) | Held::Signal(..) => crate::perf3::Next::Other,
+                            },
+                            |(lists, order, _)| order.iter().any(|&i| lists[i].host().ends_at_write()),
+                            |h| match h {
+                                Held::Run(lists, order, after) => Some((lists, order, after)),
+                                _ => None,
+                            },
+                        );
+                        crate::perf3::part_sent(folded, present, all);
+                        let (lists, order, after) = part;
                         // Diagnostics: the fed heap's check names the
                         // lists a released part (`crate::heapfeed::Released`).
                         #[cfg(feature = "diagnostics")]
@@ -406,7 +432,7 @@ fn drain_held(all: bool) {
                                 crate::copystat::add(crate::copystat::C::PartsTogether, 1);
                             }
                         }
-                        if crate::host::late()
+                        if late
                             && let Some(host) = crate::host::host()
                         {
                             // Not waited for: the host keeps the lists
@@ -491,7 +517,7 @@ pub(crate) fn release_held(all: bool, by: Releaser) {
     };
     loop {
         RECHECK.store(false, Ordering::SeqCst);
-        drain_held(all);
+        drain_held(all, false);
         drop(guard);
         if !crate::perf_flags::opt_release_held() || !RECHECK.load(Ordering::SeqCst) {
             break;
@@ -512,13 +538,15 @@ fn release_held_at_present(late: bool) {
         return;
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
+    let began = std::time::Instant::now();
     let guard = releasing(Releaser::Present);
     RECHECK.store(false, Ordering::SeqCst);
     if late {
-        drain_held(false);
+        drain_held(false, true);
     }
-    drain_held(true);
+    drain_held(true, true);
     drop(guard);
+    crate::perf3::present_pass(began.elapsed().as_micros() as u64);
     if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
         release_held(false, Releaser::Present);
     }

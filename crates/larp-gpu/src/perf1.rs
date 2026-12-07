@@ -603,6 +603,9 @@ pub(crate) fn line(frames: f64) {
 
     // The table walk and the vertex buffers (`crate::perf2`).
     crate::perf2::line(frames);
+    // The queues' held parts, the present's passes, the copy queue's classes
+    // (`crate::perf3`).
+    crate::perf3::line(frames);
 }
 
 #[cfg(test)]

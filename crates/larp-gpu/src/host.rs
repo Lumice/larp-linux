@@ -924,6 +924,12 @@ pub(crate) fn copy_line(frames: f64) {
         let all = (0..COPY_CLASSES).fold([0u64; 2], |a, k| [a[0] + c[2 * k], a[1] + c[2 * k + 1]]);
         let heap = [c[2 * CopyClass::Heap as usize], c[2 * CopyClass::Heap as usize + 1]];
         crate::perf1::copy_queue(all, heap, c[COPY_LIST_COUNT], c[COPY_SIGNAL_COUNT], waits);
+        crate::perf3::copy_classes(
+            c[2 * CopyClass::Pieces as usize],
+            c[2 * CopyClass::Object as usize],
+            c[2 * CopyClass::Taken as usize],
+            c[2 * CopyClass::Heap as usize],
+        );
     }
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
@@ -13498,7 +13504,15 @@ const BUFFERS: u32 = 2;
 /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
 /// frame generation owns it (`crate::slfg::buffers`).
 fn buffers() -> u32 {
-    if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
+    if crate::slfg::ready() {
+        crate::slfg::buffers()
+    } else if crate::perf3::buffers3() {
+        // `LARP_PERF3_BUFFERS3`: one more, so a present finds a free buffer
+        // while two are still queued for the screen.
+        3
+    } else {
+        BUFFERS
+    }
 }
 
 /// Whether the swap chain was made to present without waiting for the

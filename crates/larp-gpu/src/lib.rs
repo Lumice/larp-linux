@@ -77,6 +77,7 @@ mod draw;
 mod perf_flags;
 mod perf1;
 mod perf2;
+mod perf3;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
