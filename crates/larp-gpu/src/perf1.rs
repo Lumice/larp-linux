@@ -600,6 +600,9 @@ pub(crate) fn line(frames: f64) {
             },
         );
     }
+
+    // The table walk and the vertex buffers (`crate::perf2`).
+    crate::perf2::line(frames);
 }
 
 #[cfg(test)]

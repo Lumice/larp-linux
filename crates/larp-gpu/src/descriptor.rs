@@ -115,10 +115,7 @@ impl Heap {
 
     /// The descriptor index of `handle` in this heap, if it lies in it.
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
-        let step = u64::from(increment(self.desc.kind)?);
-        let at = handle.checked_sub(self.start)?;
-        let index = at / step;
-        (index < u64::from(self.desc.count)).then_some(index as u32)
+        index_in(self.start, self.desc.count, self.desc.kind, handle, crate::perf2::nodiv())
     }
 
     /// The handle past this heap's last descriptor (its start for a kind
@@ -332,6 +329,130 @@ impl Drop for Heap {
 /// depth).
 fn increment(kind: u32) -> Option<u32> {
     [32, 16, 128, 128].get(kind as usize).copied()
+}
+
+/// The power of two each kind's step ([`increment`]) is.
+fn increment_shift(kind: u32) -> Option<u32> {
+    [5, 4, 7, 7].get(kind as usize).copied()
+}
+
+/// [`Heap::index`] of a heap of `count` descriptors of `kind` from `start`.
+/// `shift` (`LARP_PERF2_NODIV`): by the step's shift, the same quotient
+/// (every kind's step is a power of two, [`increment_shift`]); else by a
+/// division.
+#[inline]
+fn index_in(start: u64, count: u32, kind: u32, handle: u64, shift: bool) -> Option<u32> {
+    let at = handle.checked_sub(start)?;
+    let index = if shift { at >> increment_shift(kind)? } else { at / u64::from(increment(kind)?) };
+    (index < u64::from(count)).then_some(index as u32)
+}
+
+#[cfg(test)]
+mod perf2_index_tests {
+    use super::*;
+
+    fn parts(r: Option<Record>) -> Option<(u32, u32, [u32; 5])> {
+        r.map(|r| (r.i, r.generation, r.carried))
+    }
+
+    /// `LARP_PERF2_RECORD`: one read of a record through the stripes gives
+    /// what the build's plain 32-byte read gave (the bytes it compares) and
+    /// what `staged_record` gave each of the two finds, for random records
+    /// (views of every kind, constant views, other bytes) in a table whose
+    /// records change between draws (the layer's counted writes and plain
+    /// stores as the title's fill makes).
+    #[test]
+    fn one_read_gives_what_the_three_reads_gave() {
+        #[repr(C, align(32))]
+        struct Table([[u32; 8]; 64]);
+        let mut table = Box::new(Table([[0; 8]; 64]));
+        let base = table.0.as_mut_ptr() as u64;
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let fill = |k: usize, next: &mut dyn FnMut() -> u64| {
+            let handle = base + 32 * k as u64;
+            let words: [u32; 8] = std::array::from_fn(|_| next() as u32);
+            let generation = (words[2] & !(3 << KIND_SHIFT)) | ((next() % 4) as u32) << KIND_SHIFT;
+            match next() % 4 {
+                // A view the layer wrote (counted in its stripe).
+                0 | 1 => write_words(handle, words[1], generation, Some([words[3], words[4], words[5], words[6], words[7]])),
+                // The title's plain store of a whole record (its fill).
+                2 => {
+                    let record = [VIEW_TAG, words[1], generation, words[3], words[4], words[5], words[6], words[7]];
+                    // SAFETY: a slot of the table above, 32 bytes.
+                    unsafe { (handle as *mut [u32; 8]).write_unaligned(record) };
+                }
+                // Anything else.
+                _ => unsafe { (handle as *mut [u32; 8]).write_unaligned(words) },
+            }
+        };
+        for k in 0..64 {
+            fill(k, &mut next);
+        }
+        for _draw in 0..500 {
+            for k in 0..64 {
+                let handle = base + 32 * k as u64;
+                // The old path: the build's plain read, then a read by each find.
+                // SAFETY: a slot of the table, 32 bytes.
+                let raw = unsafe { (handle as *const [u64; 4]).read_unaligned() };
+                let (first, second) = (staged_record(handle), staged_record(handle));
+                // The new one.
+                let words = read_record::<8>(handle);
+                assert_eq!(record_quads(words), raw);
+                assert_eq!(parts(record_of(words)), parts(first));
+                assert_eq!(parts(record_of(words)), parts(second));
+            }
+            // Between draws, some records change.
+            for _ in 0..(next() % 12) {
+                let k = (next() % 64) as usize;
+                fill(k, &mut next);
+            }
+        }
+        drop(table);
+    }
+
+    #[test]
+    fn shifts_are_the_steps() {
+        for kind in 0..6 {
+            assert_eq!(increment_shift(kind).map(|s| 1u32 << s), increment(kind));
+        }
+    }
+
+    /// The shift's quotient is the division's for every kind and for
+    /// handles below, inside, at the end of and past a heap (random starts,
+    /// counts and handles).
+    #[test]
+    fn index_by_shift_matches_the_division() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..200_000 {
+            let kind = (next() % 5) as u32;
+            let count = (next() % 70_000) as u32;
+            let start = next() & 0x0000_7FFF_FFFF_FFF0;
+            let step = u64::from(increment(kind).unwrap_or(1));
+            let handle = match next() % 4 {
+                0 => start.wrapping_add(next() % (u64::from(count) * step + 1)),
+                1 => start.wrapping_add(u64::from(count) * step),
+                2 => start.wrapping_sub(next() % 4096),
+                _ => next(),
+            };
+            assert_eq!(
+                index_in(start, count, kind, handle, false),
+                index_in(start, count, kind, handle, true),
+                "kind {kind} count {count} start {start:#x} handle {handle:#x}"
+            );
+        }
+    }
 }
 
 /// Device method.
@@ -1565,8 +1686,22 @@ pub(crate) struct Record {
 pub(crate) fn staged_record(handle: u64) -> Option<Record> {
     // (The handle is a view's descriptor slot the title passes back, 32
     // bytes.)
-    let [tag, i, generation, a, b, c, d, e] = read_record::<8>(handle);
+    record_of(read_record::<8>(handle))
+}
+
+/// [`staged_record`] of the 32 bytes `words`, read once through the
+/// stripes ([`read_record`]) by a caller that uses them more than once
+/// (`crate::draw`'s table build, `LARP_PERF2_RECORD`).
+pub(crate) fn record_of(words: [u32; 8]) -> Option<Record> {
+    let [tag, i, generation, a, b, c, d, e] = words;
     (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
+}
+
+/// The 32 bytes `words` as four little-endian 64-bit words: what a plain
+/// 32-byte read of the record gives (`crate::draw`'s table build compares
+/// records so).
+pub(crate) fn record_quads(words: [u32; 8]) -> [u64; 4] {
+    std::array::from_fn(|j| u64::from(words[2 * j]) | u64::from(words[2 * j + 1]) << 32)
 }
 
 /// A description of `N` words, if the title passes one.

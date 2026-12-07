@@ -21,6 +21,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::Interface;
 
 use crate::host::HostList;
+use crate::perf2::C as Perf2;
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 use crate::tablefill::Described;
@@ -483,6 +484,8 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    /// The state's `perf2` counts not yet added to the totals.
+    perf2: crate::perf2::Local,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -1188,6 +1191,9 @@ struct Seen {
     buffers_emptied: u64,
     textures_emptied: u64,
     objects_emptied: u64,
+    /// `perf2`: the buffer views' bits emptied by the list's refreshes
+    /// ([`Seen::refreshes_now`]) since a bind took the count.
+    refresh_empties: u64,
 }
 
 /// What a later use of a view made readable needs in the same list
@@ -1315,6 +1321,7 @@ impl Seen {
             self.read.clear();
             self.write.clear();
             self.buffers_emptied += 1;
+            self.refresh_empties += 1;
         }
     }
 
@@ -2118,6 +2125,7 @@ impl State {
             input_vertex,
             input_index,
             input_copies,
+            perf2,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2187,6 +2195,7 @@ impl State {
         *input_vertex = None;
         *input_index = None;
         input_copies.reuse();
+        perf2.flush();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -2860,19 +2869,21 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         INPUT_SETS[usize::from(vertex_stands && index_stands)].fetch_add(1, Ordering::Relaxed);
-        if !vertex_stands {
+        if vertex_stands {
+            self.perf2.add(Perf2::VertexStands, 1);
+        } else {
+            self.perf2.add(Perf2::VertexRecorded, 1);
             self.input_vertex = None;
             self.input_copies.retain(|c| c.0);
             // Whether every slot the layout reads got its host copy (one
             // without is asked again by the next draw).
             let mut whole = true;
             let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
-            let mut count = 0;
-            for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
-                if slots & 1 << slot == 0 {
-                    continue;
-                }
-                count = slot + 1;
+            // `LARP_PERF2_INPUTS`: only the slots the layout reads, by
+            // their bits ([`vertex_slots`]); else all 32, as before.
+            let (read, count) = vertex_slots(slots, crate::perf2::inputs());
+            for slot in read {
+                let (view, v) = (&mut views[slot], self.vertex[slot]);
                 if v.address == 0 || v.size == 0 {
                     continue;
                 }
@@ -2896,6 +2907,8 @@ impl State {
             }
             if whole {
                 self.input_vertex = Some(vertex_key);
+            } else {
+                self.perf2.add(Perf2::VertexNotWhole, 1);
             }
         }
         if !index_stands {
@@ -5272,6 +5285,11 @@ impl State {
         built: &mut Built,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
+        self.perf2.add(Perf2::Binds, 1);
+        match std::mem::take(&mut self.seen.refresh_empties) {
+            0 => {}
+            n => self.perf2.add(Perf2::BufferBitsEmptied, n),
+        }
         let writes = match described {
             Described::Persistent(i) => tablefill::writes(i),
             _ => 0,
@@ -5332,6 +5350,7 @@ impl State {
             // draws recorded before read that list where it lies).
             let mut changed = !from_before;
             let (mut carried, mut next_bytes) = (0u64, 0);
+            let one_read = crate::perf2::record();
             built.found.clear();
             if from_before {
                 built.found.resize(built.words.len().div_ceil(64), 0);
@@ -5379,13 +5398,27 @@ impl State {
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                let entry = match title(k).and_then(|_| bytes_word(list, host, handle(k))) {
+                self.perf2.add(Perf2::FoundAnew, 1);
+                // `LARP_PERF2_RECORD`: the record read once, through the
+                // stripes, for both finds below (else each reads it), and
+                // kept as the bytes the word is found from.
+                let once = (one_read && title(k).is_some()).then(|| crate::descriptor::read_record::<8>(handle(k)));
+                let staged = once.map(crate::descriptor::record_of);
+                let record = once.map_or(record, |w| Some(crate::descriptor::record_quads(w)));
+                let bytes = match staged {
+                    Some(r) => bytes_word_of(list, host, r),
+                    None => title(k).and_then(|_| bytes_word(list, host, handle(k))),
+                };
+                let entry = match bytes {
                     Some(word) => {
                         built.bytes.push(slot);
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
                     }
                     None => {
-                        self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept)?
+                        if staged.is_some() {
+                            self.perf2.add(Perf2::ReadsSaved, 1);
+                        }
+                        self.list_entry_read(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept, staged)?
                     }
                 };
                 changed |= entry.word != built.words[k as usize];
@@ -5404,8 +5437,14 @@ impl State {
             tablefill::add(if matches!(described, Described::Persistent(_)) { N::BuiltPersistent } else { N::BuiltTransient }, 1);
             tablefill::add(N::Entries, built.entries.len() as u64);
             tablefill::add(N::Bytes, built.bytes.len() as u64);
+            self.perf2.add(Perf2::Built, 1);
             if !from_before {
                 return Some(());
+            }
+            self.perf2.add(Perf2::FromBefore, 1);
+            self.perf2.add(Perf2::Carried, carried);
+            if !changed {
+                self.perf2.add(Perf2::InPlace, 1);
             }
             tablefill::add(N::Carries, 1);
             tablefill::add(N::Carried, carried);
@@ -5419,6 +5458,7 @@ impl State {
             // (a staged view's slot moved) is written with the rest anew, as
             // the draws recorded before read the list where it lies.
             tablefill::add(N::Retaken, 1);
+            self.perf2.add(Perf2::Retaken, built.entries.len() as u64);
             let mut changed = false;
             for e in &mut built.entries {
                 let k = *e & tablefill::INDEX;
@@ -5476,6 +5516,7 @@ impl State {
         // Nothing owed by any entry: nothing to read.
         if built.owed == 0 {
             built.found.clear();
+            self.perf2.add(Perf2::NothingOwed, 1);
             if stands {
                 tablefill::add(N::Found, 1);
                 tablefill::add(N::Skipped, 1);
@@ -5515,6 +5556,9 @@ impl State {
         } else {
             tablefill::add(N::Worked, 1);
             tablefill::add(N::WorkedEntries, worked);
+        }
+        if worked != 0 {
+            self.perf2.add(Perf2::Worked, worked);
         }
         Some(())
     }
@@ -5733,6 +5777,26 @@ impl State {
         read: bool,
         kept: Option<(Own, u32)>,
     ) -> Option<Entry> {
+        self.list_entry_read(list, title, host, heap_key, staged_here, handle, kind, read, kept, None)
+    }
+
+    /// [`State::list_entry`], with `record`: the record at `handle` as the
+    /// caller read it already (`crate::descriptor::staged_record` of one
+    /// read, `LARP_PERF2_RECORD`); none: read here.
+    #[allow(clippy::too_many_arguments)]
+    fn list_entry_read(
+        &mut self,
+        list: &HostList,
+        title: Option<u32>,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        staged_here: bool,
+        handle: u64,
+        kind: ResourceType,
+        read: bool,
+        kept: Option<(Own, u32)>,
+        record: Option<Option<crate::descriptor::Record>>,
+    ) -> Option<Entry> {
         use crate::descriptor::stage::{self, Found, Got};
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
@@ -5760,7 +5824,7 @@ impl State {
             count(null_kind);
             return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
         }
-        let record = crate::descriptor::staged_record(handle);
+        let record = record.unwrap_or_else(|| crate::descriptor::staged_record(handle));
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
         if staged_here
@@ -6985,6 +7049,50 @@ fn entry_kind(entry: u32) -> ResourceType {
     }
 }
 
+/// The vertex slots (of 32) a recording of the vertex buffers visits for a
+/// layout that reads `slots`, in order, and how many views it sets (the
+/// highest read slot plus one). `bits`: by the set bits of `slots` alone
+/// (`LARP_PERF2_INPUTS`); else every slot is looked at and those not read
+/// skipped, as before. The same slots in the same order either way.
+fn vertex_slots(slots: u32, bits: bool) -> (VertexSlots, usize) {
+    let count = (u32::BITS - slots.leading_zeros()) as usize;
+    let walk = if bits { VertexSlots::Bits(slots) } else { VertexSlots::All { slots, next: 0 } };
+    (walk, count)
+}
+
+enum VertexSlots {
+    Bits(u32),
+    All { slots: u32, next: usize },
+}
+
+impl Iterator for VertexSlots {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            VertexSlots::Bits(left) => {
+                if *left == 0 {
+                    return None;
+                }
+                let slot = left.trailing_zeros() as usize;
+                *left &= *left - 1;
+                Some(slot)
+            }
+            VertexSlots::All { slots, next } => {
+                while *next < 32 {
+                    let slot = *next;
+                    *next += 1;
+                    if *slots & 1 << slot != 0 {
+                        return Some(slot);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
 /// The word of the table entry at `handle` if its record carries bytes of
 /// the fed heap (`crate::descriptor::stage::carried_bytes`): their place in
 /// the heap view (`larp_shader::emit::BYTES_IN_HEAP`), and the list's
@@ -6995,7 +7103,12 @@ fn entry_kind(entry: u32) -> ResourceType {
 /// heap view does not show on 16 bytes (or with no heap view): that entry
 /// is a view like any other.
 fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle: u64) -> Option<u32> {
-    let r = crate::descriptor::staged_record(handle)?;
+    bytes_word_of(list, host, crate::descriptor::staged_record(handle))
+}
+
+/// [`bytes_word`] of the record already read (`LARP_PERF2_RECORD`).
+fn bytes_word_of(list: &HostList, host: &crate::descriptor::host::HostHeap, record: Option<crate::descriptor::Record>) -> Option<u32> {
+    let r = record?;
     let (at, len) = crate::descriptor::stage::carried_bytes(&r)?;
     let units = host.heap_view(at, len)?;
     let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
@@ -7458,5 +7571,44 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     {
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { l1.OMSetDepthBounds(min, max) };
+    }
+}
+
+#[cfg(test)]
+mod perf2_tests {
+    use super::*;
+
+    /// `LARP_PERF2_INPUTS`: the slots visited by their bits are the ones the
+    /// loop over all 32 visited, in the same order, with the same count of
+    /// views set, for random layouts (sparse, dense, none, the top slot).
+    #[test]
+    fn vertex_slots_by_bits_match_the_loop_over_all() {
+        let mut seed = 0xBB67_AE85_84CA_A73Bu64;
+        for case in 0..20_000u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let slots = match case % 5 {
+                0 => seed as u32,
+                1 => (seed as u32) & (seed >> 32) as u32 & (seed >> 16) as u32,
+                2 => 0,
+                3 => 1 << (seed % 32),
+                _ => (seed as u32) | 1 << 31,
+            };
+            // The old loop: every slot looked at, the read ones visited.
+            let (mut old, mut old_count) = (Vec::new(), 0);
+            for slot in 0..32usize {
+                if slots & 1 << slot == 0 {
+                    continue;
+                }
+                old_count = slot + 1;
+                old.push(slot);
+            }
+            for bits in [false, true] {
+                let (walk, count) = vertex_slots(slots, bits);
+                assert_eq!(walk.collect::<Vec<_>>(), old, "slots {slots:#x} bits {bits}");
+                assert_eq!(count, old_count, "slots {slots:#x} bits {bits}");
+            }
+        }
     }
 }
