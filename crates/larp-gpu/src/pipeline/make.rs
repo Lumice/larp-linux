@@ -1316,6 +1316,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// with fading draws but never use the mask. A first request for a new
 /// variant is handled by [`ready`], including its usual cache lookup.
 fn listed() {
+    HELD.store(true, Ordering::Relaxed);
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
@@ -1375,6 +1376,16 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// are made beside the title.
 pub fn holding_input() -> bool {
     HOLD.load(Ordering::Relaxed)
+}
+
+/// Whether the title was ever held at its menu ([`holding_input`]).
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// The hold of [`holding_input`] so far: `None` before it began (or in a
+/// run with nothing listed, where it never does), `Some(true)` while it
+/// lasts, `Some(false)` once the title has its input.
+pub fn input_hold() -> Option<bool> {
+    HELD.load(Ordering::Relaxed).then(|| HOLD.load(Ordering::Relaxed))
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);

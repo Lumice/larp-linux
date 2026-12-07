@@ -1060,6 +1060,12 @@ pub fn holding_input() -> bool {
     make::holding_input()
 }
 
+/// The title's hold at its menu so far (`make::input_hold`): `None` before
+/// it began, `Some(true)` while it lasts, `Some(false)` after it.
+pub fn input_hold() -> Option<bool> {
+    make::input_hold()
+}
+
 /// The title's update thread begins a game tick (`crate::reflex::tick_begin`):
 /// the first after a stretch of frames with none ends a load, and the
 /// opt-in wait limit skips nothing for a while (`safewait`).

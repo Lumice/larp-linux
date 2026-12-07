@@ -4,7 +4,7 @@
 //! while none is connected, the keyboard drives one
 //! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
 //! too. A poll thread turns host state into readings (a new one per change)
-//! and runs device callbacks on connect and disconnect. `LARP_INPUT_SCRIPT`
+//! and runs device callbacks on connect and disconnect. `LARP_SCRIPT_INPUT`
 //! plays a script of presses on host slot 0 (`script`).
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API

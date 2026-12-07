@@ -144,6 +144,12 @@ pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_repor
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
+
+/// Draws run on the host since the start (the input script's `world`
+/// anchor, `larp-hle` gameinput, reads it with [`frame::current`]).
+pub fn draws_run() -> u64 {
+    draw::drawn()
+}
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,
 /// timed with our own memory-map calls in diagnostics builds.
