@@ -96,6 +96,10 @@ each of those off):
   large pipelines at start-up so the driver caches them
   (`LARP_PREWARM_MIN_KB`, default 128; `LARP_PREWARM_NV_LIMIT_MB`, default
   3900).
+- The alias pool's host copies share memory when the card budget (the
+  system's, or `--card-budget` where lower) is under 10 GiB, as before; the
+  start line now says which and why (`LARP_ALIAS_SHARE=1`/`0` still decides
+  it for the run).
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

@@ -160,7 +160,7 @@ fn look() -> (Option<Figures>, u64) {
     }
     let asked = ASKED.load(Relaxed);
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        budget: budget_of(Some(system), asked).unwrap_or(system),
         system,
         used,
     });
@@ -250,23 +250,73 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 
 /// Whether the host copies of the title's alias pool share memory as the
 /// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// budget is under [`SHARE_UNDER`]. The budget is the system's, or the
+/// launch's (`--card-budget`, [`ask`]) where that is lower, or the launch's
+/// alone while the system reports none ([`budget_of`]): a 12 GB card
+/// reports about 10.3 GB, so with `--card-budget 9216` it shares. Sharing
+/// saves memory and nothing else, so a card with room keeps a host copy of
+/// its own for each resource. `LARP_ALIAS_SHARE=1` or `0` says it for the
+/// run, whatever the card. Said once, when decided.
 pub(crate) fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
+    static ASKED_SHARE: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
+        let asked = match std::env::var("LARP_ALIAS_SHARE").as_deref().map(str::trim) {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             _ => None,
-        });
-    // By the first figures there are, and then for the run: the budget
+        };
+        if let Some(share) = asked {
+            tracing::info!(
+                "card memory: the alias pool's host copies {} (LARP_ALIAS_SHARE={})",
+                if share { "share memory" } else { "have memory of their own" },
+                u8::from(share)
+            );
+        }
+        asked
+    });
+    // By the first budget there is, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+    if let Some(share) = *ASKED_SHARE {
+        return share;
+    }
+    if let Some(&share) = BY_BUDGET.get() {
+        return share;
+    }
+    let asked = ASKED.load(Relaxed);
+    let system = figures().map(|f| f.system);
+    let Some(budget) = budget_of(system, asked) else {
+        return false;
+    };
+    *BY_BUDGET.get_or_init(|| {
+        let share = share_under(budget);
+        tracing::info!(
+            budget_mb = budget >> 20,
+            system_mb = system.map_or(0, |b| b >> 20),
+            asked_mb = asked >> 20,
+            share_under_mb = SHARE_UNDER >> 20,
+            "card memory: the alias pool's host copies {} (by the budget: the lower of the system's and \
+             --card-budget; LARP_ALIAS_SHARE=1/0 says it for the run)",
+            if share { "share memory" } else { "have memory of their own" }
+        );
+        share
     })
+}
+
+/// The budget the layer goes by: the system's (`system`), or the launch's
+/// (`asked`, bytes; 0: none) where that is lower, or the launch's alone
+/// while the system reports none. `None`: neither is known yet.
+fn budget_of(system: Option<u64>, asked: u64) -> Option<u64> {
+    match (system, asked) {
+        (Some(system), 0) => Some(system),
+        (Some(system), asked) => Some(system.min(asked)),
+        (None, 0) => None,
+        (None, asked) => Some(asked),
+    }
+}
+
+/// Whether a budget of `budget` bytes shares the alias pool's memory.
+fn share_under(budget: u64) -> bool {
+    budget < SHARE_UNDER
 }
 
 /// The budget under which the alias pool's host copies share memory
@@ -351,4 +401,35 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SHARE_UNDER, budget_of, share_under};
+
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn the_budget_is_the_lower_of_the_systems_and_the_launchs() {
+        assert_eq!(budget_of(None, 0), None);
+        assert_eq!(budget_of(Some(10_547 * MB), 0), Some(10_547 * MB));
+        assert_eq!(budget_of(Some(10_547 * MB), 9216 * MB), Some(9216 * MB));
+        assert_eq!(budget_of(Some(6000 * MB), 9216 * MB), Some(6000 * MB));
+        // The launch's alone while the system reports none.
+        assert_eq!(budget_of(None, 9216 * MB), Some(9216 * MB));
+    }
+
+    /// A 12 GB card reports about 10.3 GB: it keeps a copy each by itself,
+    /// and shares with `--card-budget 9216` (no `LARP_ALIAS_SHARE`).
+    #[test]
+    fn the_alias_pool_shares_under_ten_gib_of_budget() {
+        assert_eq!(SHARE_UNDER, 10_240 * MB);
+        let reported_12gb = 10_547 * MB;
+        assert!(!share_under(budget_of(Some(reported_12gb), 0).unwrap()));
+        assert!(share_under(budget_of(Some(reported_12gb), 9216 * MB).unwrap()));
+        assert!(share_under(budget_of(None, 9216 * MB).unwrap()));
+        assert!(share_under(budget_of(Some(7800 * MB), 0).unwrap()), "an 8 GB card");
+        assert!(!share_under(budget_of(Some(15_800 * MB), 0).unwrap()), "a 16 GB card");
+        assert!(!share_under(SHARE_UNDER));
+    }
 }
