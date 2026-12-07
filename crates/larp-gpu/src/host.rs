@@ -723,7 +723,8 @@ mod perf2_tests {
             for step in steps.iter() {
                 // The lock is free: a step's work may ask the list under it.
                 let mut d = deferred.try_lock().expect("the deferred lock is held during the steps");
-                assert!(d.copies.is_empty());
+                // Empty but for the step pushed meanwhile (after the fifth).
+                assert_eq!(d.copies.len(), usize::from(ran.lock().unwrap().len() >= 5));
                 if let Step::Host(work) = step {
                     work();
                 }
