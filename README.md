@@ -57,8 +57,6 @@ Opt-in switches:
 - `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
   its wave64 retry; see the defaults below.
 - `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
-- `LARP_VEH_FREELIST_GUARD=1`, `LARP_VEH_REALLOC_FREE=1`: guards for the
-  title's vehicle buffer pool lists.
 - `LARP_VIEW_IMAGES_REUSE=1`: reuse view images of the same size.
 - `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
 - `LARP_PERF1_FEED_GRAPHICS=1`, `LARP_PERF1_SUBMIT=1`: copies of small
@@ -93,6 +91,8 @@ each of those off):
 - `LARP_SWAP_AT_WINDOW`: the swap chain is made at the window's size.
 - `LARP_JOBPOOL_SCALE` (default 4; `0` or `1`: the title's own size): a
   larger pool for the title's frame job graph (38.5 KB per context).
+- `LARP_VEH_FREELIST_GUARD`, `LARP_VEH_REALLOC_FREE`: guards for the title's
+  vehicle buffer pool lists, behind the pool's lock (`LARP_VEH_LOCK`).
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

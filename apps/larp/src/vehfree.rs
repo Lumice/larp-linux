@@ -10,7 +10,8 @@
 //! `sub_142626930` (last fit, backward) and the backward walk of the
 //! address list in the free path `sub_140AD5100` have the same shape.
 //!
-//! - `LARP_VEH_FREELIST_GUARD=1`: the three functions are detoured. Before
+//! - `LARP_VEH_FREELIST_GUARD` (on by default; `0` turns it off): the three
+//!   functions are detoured. Before
 //!   the title's own walk, the same walk is made here, at most once over
 //!   each node (the pool's node count, `dword_14908F01C`). If it ends as the
 //!   title's would, the title's function runs as it was. If it comes back
@@ -34,9 +35,10 @@
 //!   the owner's record (`+12`/`+14` sizes, `+24` reference count, `+36`
 //!   handle count) and the title's frames on the stack, then their count
 //!   at powers of two; a dump of its own the first time.
-//! - `LARP_VEH_REALLOC_FREE=1` (implies the guard): an alloc for an owner
-//!   node that is still linked frees it first (through the guarded free),
-//!   and returns "no room" if that free is refused.
+//! - `LARP_VEH_REALLOC_FREE` (implies the guard; unset, it follows the
+//!   guard, so on by default): an alloc for an owner node that is still
+//!   linked frees it first (through the guarded free), and returns "no
+//!   room" if that free is refused.
 //!
 //! Why the second switch: `sub_140BC0380` grows a record's block in three
 //! steps, each under the lock on its own: an unlocked size check, the free
@@ -54,8 +56,8 @@
 //! `vehlock.rs` (`LARP_VEH_LOCK`, on by default) closes the race itself:
 //! `sub_140BC0380` runs whole under the pool's lock, so the model's grows
 //! never interleave (`grows_under_the_lock_keep_the_lists_sound` below).
-//! The guard stays, opt-in, as the check that it worked and a backstop
-//! for any other path; its walks run inside that lock as before.
+//! The guard stays, on by default, as the check that it worked and a
+//! backstop for any other path; its walks run inside that lock as before.
 //!
 //! Every writer of the lists holds the title lock (title+0x76B8E70) and so
 //! do the callers of all three functions, so the walk made here reads the
@@ -446,9 +448,23 @@ fn dump_text(why: &str, header_rva: usize, header: &[u8], pool: &Pool) -> String
     text
 }
 
-/// Whether a switch is on: `1`.
-fn on(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+/// Whether a switch is on: `1`, `on`, `true` or `yes` is on; `0`, `off`,
+/// `false`, `no` or an empty value is off; unset or anything else is
+/// `default`.
+fn on(value: Option<&str>, default: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("" | "0" | "off" | "false" | "no") => false,
+        _ => default,
+    }
+}
+
+/// The two switches' values (`LARP_VEH_FREELIST_GUARD`,
+/// `LARP_VEH_REALLOC_FREE`) as `(guard, realloc_free)`: the guard is on by
+/// default, and the free-first rule follows the guard unless it is set.
+fn switches(guard: Option<&str>, realloc_free: Option<&str>) -> (bool, bool) {
+    let guard = on(guard, true);
+    (guard, on(realloc_free, guard))
 }
 
 /// Whether to say a count's line: the first, then at powers of two.
@@ -814,9 +830,12 @@ extern "system" fn last_fit_alloc(owner: u64, size: u64) -> u64 {
 /// switch is on and it is a build we have them for. Call before the title
 /// runs.
 pub fn install(blake3_hex: &str, base: usize, image_size: usize) {
-    let guard = on(std::env::var("LARP_VEH_FREELIST_GUARD").ok().as_deref());
-    let realloc_free = on(std::env::var("LARP_VEH_REALLOC_FREE").ok().as_deref());
+    let (guard, realloc_free) = switches(
+        std::env::var("LARP_VEH_FREELIST_GUARD").ok().as_deref(),
+        std::env::var("LARP_VEH_REALLOC_FREE").ok().as_deref(),
+    );
     if !guard && !realloc_free {
+        tracing::info!("veh pool: LARP_VEH_FREELIST_GUARD=0: the vehicle buffer pool's walks are not guarded");
         return;
     }
     if realloc_free && !guard {
@@ -865,7 +884,8 @@ pub fn install(blake3_hex: &str, base: usize, image_size: usize) {
     }
     tracing::info!(
         "veh pool: walks of the vehicle buffer pool's lists are capped at its node count; a walk that would not end \
-         is not run and the title gets \"no room\" (LARP_VEH_FREELIST_GUARD; {placed} of 3 functions detoured; \
+         is not run and the title gets \"no room\" (LARP_VEH_FREELIST_GUARD, on by default; {placed} of 3 functions \
+         detoured; \
          allocs for a still-linked owner node {})",
         if realloc_free { "free it first (LARP_VEH_REALLOC_FREE)" } else { "are said, not changed" }
     );
@@ -1451,11 +1471,21 @@ mod tests {
 
     #[test]
     fn switches_and_counts() {
-        assert!(on(Some("1")));
-        assert!(on(Some(" 1 ")));
-        assert!(!on(None));
-        assert!(!on(Some("0")));
-        assert!(!on(Some("yes")));
+        assert!(on(Some("1"), false));
+        assert!(on(Some(" 1 "), false));
+        assert!(on(Some("yes"), false));
+        assert!(!on(None, false));
+        assert!(on(None, true));
+        assert!(!on(Some("0"), true));
+        assert!(!on(Some("0 "), true));
+        assert!(on(Some("2"), true));
+        // Both on by default; 0 on the guard turns both off; the free-first
+        // rule can be turned off alone, or on alone (it implies the guard).
+        assert_eq!(switches(None, None), (true, true));
+        assert_eq!(switches(Some("0"), None), (false, false));
+        assert_eq!(switches(None, Some("0")), (true, false));
+        assert_eq!(switches(Some("0"), Some("1")), (false, true));
+        assert_eq!(switches(Some("1"), Some("1")), (true, true));
         assert!(say(1) && say(2) && say(4) && say(1024));
         assert!(!say(3) && !say(5) && !say(0));
     }
