@@ -130,6 +130,54 @@ pub extern "system" fn missing<const SLOT: usize>(this: *const Object) -> HRESUL
     xasync::E_NOTIMPL
 }
 
+/// Runs `call` with a subscriber that keeps the `slot` field of every
+/// warning, and returns its result and those slots.
+///
+/// Tests of spare method slots check what each logs, not that the slots'
+/// addresses differ: a stub's address is not promised to be its own. A
+/// test binary that never installs a subscriber lets fat LTO prove every
+/// warning dead, and the stubs, left as `return E_NOTIMPL`, are merged.
+#[cfg(test)]
+pub(crate) fn logged_slots<R>(call: impl FnOnce() -> R) -> (R, Vec<String>) {
+    use std::sync::{Arc, Mutex};
+    use tracing::span::{Attributes, Id, Record};
+
+    struct Slots(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Slots {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Slot(Option<String>);
+            impl tracing::field::Visit for Slot {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "slot" {
+                        self.0 = Some(format!("{value:?}"));
+                    }
+                }
+            }
+            let mut slot = Slot(None);
+            event.record(&mut slot);
+            if let Some(slot) = slot.0 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            }
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let slots = Arc::new(Mutex::new(Vec::new()));
+    let result = tracing::subscriber::with_default(Slots(slots.clone()), call);
+    let slots = std::mem::take(&mut *slots.lock().unwrap_or_else(|e| e.into_inner()));
+    (result, slots)
+}
+
 /// Writes `value` through `out` if it is non-null.
 pub fn put<T>(out: *mut T, value: T) -> HRESULT {
     if out.is_null() {

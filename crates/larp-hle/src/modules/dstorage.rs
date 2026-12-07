@@ -1245,16 +1245,25 @@ pub(crate) fn module() -> HleModule {
 mod queue_tests {
     use super::*;
 
-    /// The queue's table has spare slots past the 2020 ones, each its own
-    /// logging stub, so a newer method never jumps past the table.
+    /// The queue's table has spare slots past the 2020 ones, each a stub
+    /// that logs its own offset, so a newer method never jumps past the
+    /// table. Checked by what each logs, not by address: the compiler may
+    /// merge stubs whose logging it proves dead (fat LTO in a test binary
+    /// with no subscriber), and nothing at run time keys on their address.
     #[test]
     fn the_queue_table_has_room_after_its_last_method() {
         let table = &QUEUE_VTABLE.0;
         assert!(table.len() >= 16, "{} slots", table.len());
-        let spares = &table[12..];
-        assert!(spares.iter().all(|f| !f.is_null()));
-        for (i, f) in spares.iter().enumerate() {
-            assert!(!spares[..i].contains(f), "spare slot {} repeats", 12 + i);
+        let queue = queue_for_test();
+        for (slot, &f) in table.iter().enumerate().skip(12) {
+            assert!(!f.is_null(), "spare slot {slot}");
+            type Spare = extern "system" fn(*const Object) -> HRESULT;
+            // SAFETY: a spare slot is `missing`, which takes the object.
+            let spare: Spare = unsafe { std::mem::transmute(f) };
+            let (result, slots) =
+                crate::modules::xgameruntime::logged_slots(|| spare(queue.cast_const().cast()));
+            assert_eq!(result, crate::modules::xasync::E_NOTIMPL, "spare slot {slot}");
+            assert_eq!(slots, [format!("{:#x}", slot * 8)], "spare slot {slot}");
         }
     }
 
