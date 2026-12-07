@@ -734,7 +734,7 @@ fn emit_forms(
         // (67353810417f6c19, 4e9b58cc637d9272) keep the skip in front of the thread-0 prefix sum
         // over the group's waves (0xfb8 in eae3...), whose two loops are bounded by scalar
         // counters and end on any wave, and an RTX 4070 refused all three. The guard is only
-        // there with the water fix (`LARP_WATER_FIX=1`), so without it nothing is retried.
+        // there with the water fix (`LARP_WATER_FIX`, on by default), so with `0` nothing is retried.
         // (Upstream larp 101e63b and 5cb4487.)
         if crate::water_fix() && matches!(&original, Ok((_, Some(64)))) {
             if ir::stall_guard_off() {

@@ -6999,7 +6999,7 @@ impl<'a> Lower<'a> {
             } else {
                 return Err("an LDS write of bytes or halves");
             };
-            // (`LARP_WATER_FIX=1` only: without it, as before the fix)
+            // (`LARP_WATER_FIX`, on by default; with `0`, as before the fix)
             if let Some((first, constants)) =
                 crate::water_fix().then(|| self.first_thread_init(b, i, addr.as_ref(), data, &elements)).flatten()
             {

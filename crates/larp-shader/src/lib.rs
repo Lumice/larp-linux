@@ -98,16 +98,21 @@ pub const SWITCHES: &[&str] = &[
     "LARP_WATER_FIX",
 ];
 
-/// `LARP_WATER_FIX=1`: the water mosaic fix (upstream larp 9a42871, Issue #24) on.
-/// Thread (0,0) of a compute group writes the constants of a group's shared-memory
-/// set-up even when its own pixel left early (`emit::lower`, `first_thread_init`), and an
-/// `s_cbranch_execz` whose skipped region holds a loop that never ends with an empty EXEC
-/// is kept (`ir::without_skips`). Unset or any other value: every translation is as
-/// before the fix, byte for byte. The switch is one of [`SWITCHES`], so translations
-/// kept on disk are told apart by it.
+/// `LARP_WATER_FIX` (on by default): the water mosaic fix (upstream larp 9a42871,
+/// Issue #24). Thread (0,0) of a compute group writes the constants of a group's
+/// shared-memory set-up even when its own pixel left early (`emit::lower`,
+/// `first_thread_init`), and an `s_cbranch_execz` whose skipped region holds a loop that
+/// never ends with an empty EXEC is kept (`ir::without_skips`). `0`, `off`, `false`, `no`
+/// or an empty value: every translation is as before the fix, byte for byte. The switch
+/// is one of [`SWITCHES`], so translations kept on disk are told apart by it.
 pub fn water_fix() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_WATER_FIX").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| water_fix_from(std::env::var("LARP_WATER_FIX").ok().as_deref()))
+}
+
+/// [`water_fix`] from the switch's value: on unless it is an off word.
+fn water_fix_from(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("" | "0" | "off" | "false" | "no"))
 }
 
 #[cfg(test)]

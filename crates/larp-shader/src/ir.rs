@@ -2263,4 +2263,14 @@ mod tests {
         // Kept translations are keyed by it (`larp-gpu` `shader_cache::build`).
         assert!(crate::SWITCHES.contains(&"LARP_WATER_FIX"));
     }
+
+    #[test]
+    fn the_water_fix_is_on_by_default_and_zero_turns_it_off() {
+        assert!(crate::water_fix_from(None), "unset: on");
+        assert!(crate::water_fix_from(Some("1")));
+        assert!(!crate::water_fix_from(Some("0")));
+        assert!(!crate::water_fix_from(Some("0 ")));
+        assert!(!crate::water_fix_from(Some("off")));
+        assert!(!crate::water_fix_from(Some("")));
+    }
 }

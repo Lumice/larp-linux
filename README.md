@@ -24,8 +24,8 @@ developer or publisher.
   (`LARP_NATIVE_1440P`) is ported from it.
 - **[DexNom/VIctory](https://github.com/DexNom/VIctory)** by DexNom
   (GPL-3.0-or-later): the 1440p output came to VIctory-NVIDIA from this fork.
-- **Darner** (GPL-3.0-or-later): the water mosaic fix that `LARP_WATER_FIX`
-  keeps opt-in, and several of the fork's own features (see its credits
+- **Darner** (GPL-3.0-or-later): the water mosaic fix (`LARP_WATER_FIX`, on
+  by default), and several of the fork's own features (see its credits
   below).
 - **[XCL](https://github.com/ivall/xcl)** by ivall and its contributors
   (GPL-2.0-only), used as a behavioural reference.
@@ -54,8 +54,6 @@ Opt-in switches:
 - `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
   driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
   Wine/Proton only; ignored on Windows.
-- `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
-  its wave64 retry; see the defaults below.
 - `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
 - `LARP_VIEW_IMAGES_REUSE=1`: reuse view images of the same size.
 - `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
@@ -83,8 +81,10 @@ each of those off):
 - Under Wine, keyboard and mouse are off unless `LARP_MOUSE=1`, and DualSense
   HID is off unless `LARP_DUALSENSE` is set; on Windows both are on, as in
   `v1.2.0`.
-- The water mosaic fix and its wave64 retry, on in `v1.2.0`, are off unless
-  `LARP_WATER_FIX=1`; unset, the shader translation is as before them.
+- The water mosaic fix and its wave64 retry are on, as in `v1.2.0`
+  (`LARP_WATER_FIX=0` gives the shader translation as before them). Shader
+  translations kept on disk by an older build that had it off are made
+  again once.
 - `LARP_PC_GAMMA`: encode for a PC monitor (gamma 2.2, or the number given,
   1.6 to 3.2) while the in-game gamma is at its default. F10 Gamma still
   wins.

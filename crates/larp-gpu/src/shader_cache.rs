@@ -57,6 +57,10 @@ fn build() -> &'static [u8; 32] {
                 "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
+        tracing::info!(
+            "shader translation: water mosaic fix {} (LARP_WATER_FIX, on by default; 0 turns it off)",
+            if larp_shader::water_fix() { "on" } else { "off" }
+        );
         let mut hash = blake3::Hasher::new();
         for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
             hash.update(&(source.len() as u64).to_le_bytes());
