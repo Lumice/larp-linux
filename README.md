@@ -1,3 +1,104 @@
+# larp-linux
+
+A fork of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)
+(tag `v1.2.0`) with fixes and diagnostics for running `larp.exe` under Proton
+or Wine on Linux. larp is itself a modified version of
+[VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs
+an Xbox Series title natively on Windows from files the user supplies.
+
+**This repository contains no game files, code or assets.** You need a legally
+owned copy of the game. It is not affiliated with or endorsed by the game's
+developer or publisher.
+
+## Credits
+
+- **CNF**: the original `larp` (`1c2a608`, GPL-3.0-or-later).
+- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** and its
+  many contributors (GPL-3.0-or-later): the fork this repository is based on.
+  Everything up to its tag `v1.2.0` is theirs; its own README follows below,
+  unchanged.
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+  contributors (GPL-3.0-or-later): the base of larp.
+- **[VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** by
+  trustno1-coder (GPL-3.0-or-later): the native 1440p output
+  (`LARP_NATIVE_1440P`) is ported from it.
+- **[DexNom/VIctory](https://github.com/DexNom/VIctory)** by DexNom
+  (GPL-3.0-or-later): the 1440p output came to VIctory-NVIDIA from this fork.
+- **Darner** (GPL-3.0-or-later): the water mosaic fix that `LARP_WATER_FIX`
+  keeps opt-in, and several of the fork's own features (see its credits
+  below).
+- **[XCL](https://github.com/ivall/xcl)** by ivall and its contributors
+  (GPL-2.0-only), used as a behavioural reference.
+
+Each commit on top of `v1.2.0` says what it changes and, where it ports or
+re-applies code, where that code came from.
+
+## Linux (Proton)
+
+Our commits on top of `v1.2.0` are behind environment switches. Unset, they
+behave as `v1.2.0`, except for the defaults listed after the switches.
+
+Opt-in switches:
+
+- `LARP_NATIVE_1440P=1`: 2560x1440 output for the Series X image (only on the
+  retail build it checks by hash; off when `LARP_RESOLUTION` is set).
+- `LARP_LOAD_DLLS` / `LARP_MODS_DIR`: load mod DLLs before the title's main
+  thread starts (`LARP_MODS_TITLE_PATH` changes the title path they are told).
+- `LARP_MOUSE=1`: keyboard and mouse through Raw Input (then `LARP_CONTROLS`
+  as in `v1.2.0`), with `controls.ini` in the data dir (`LARP_CONTROLS_INI`
+  names another file).
+- `LARP_PIPELINE_WAIT_MS=<n>`: wait at most n ms per frame for graphics
+  pipelines (pop-in instead of a stall); one-time passes are never skipped
+  (`LARP_PIPELINE_WAIT_MAX_PENDING`, `LARP_PIPELINE_WAIT_HOLD_FRAMES`). It
+  replaces `v1.2.0`'s budgeted wait of the same name.
+- `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
+  driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
+- `LARP_JOBPOOL_SCALE=<n>`: a larger pool for the title's frame job graph.
+- `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
+  its wave64 retry; see the defaults below.
+- `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
+- `LARP_PC_GAMMA=1`: encode for a PC monitor while the in-game gamma is at
+  its default.
+- `LARP_SWAP_AT_WINDOW=1`: make the swap chain at the window's size.
+- `LARP_VEH_FREELIST_GUARD=1`, `LARP_VEH_REALLOC_FREE=1`: guards for the
+  title's vehicle buffer pool lists.
+- `LARP_VIEW_IMAGES_REUSE=1`: reuse view images of the same size.
+- `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
+- `LARP_PERF1_FEED_GRAPHICS=1`, `LARP_PERF1_SUBMIT=1`: copies of small
+  submissions on the graphics queue, and hashed range grouping.
+- `LARP_PIPELINE_LOG=1`, `LARP_VOICE_LOG=1`: logs of pipelines made after
+  start-up, and of voice streams.
+- `LARP_CORPUS_WAVE=32`: offline shader corpus A/B as for a 32-lane host.
+
+Defaults that differ from `v1.2.0`, and new switches that are on (`0` turns
+each of those off):
+
+- Keyboard and mouse are off unless `LARP_MOUSE=1`; DualSense HID is off
+  unless `LARP_DUALSENSE` is set.
+- The water mosaic fix and its wave64 retry, on in `v1.2.0`, are off unless
+  `LARP_WATER_FIX=1`; unset, the shader translation is as before them.
+- `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
+  `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
+- `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.
+- `LARP_KEEP_DRAWN_MAX` / `LARP_KEEP_DRAWN_MB`: under Wine, the drawn-pipeline
+  residency is capped at 4000 pipelines and 768 MB of blobs.
+- Logs: a memory line every 30 s (`LARP_MEM_LOG`, with a walk of the memory
+  map: `LARP_MEM_WALK`), a line per frame longer than 100 ms
+  (`LARP_HITCH_LOG_MS`), the job pool (`LARP_JOBPOOL_LOG`), submission
+  counters every 5 s (`LARP_PERF1_COUNTERS`), and every thread's stack at
+  3 s and 25 s of a stall (`LARP_STALL_DUMP_S`, `LARP_STALL_DUMP2_S`,
+  `LARP_STALL_DUMP_GAP_S`, `LARP_STALL_DUMP_MAX`).
+
+It can be cross-built on Linux for `x86_64-pc-windows-gnu` with mingw-w64
+(`cargo build --release -p larp --target x86_64-pc-windows-gnu`, with `DXC`
+pointing at a `dxc` build). Link libstdc++ and libgcc statically, or put the
+MinGW runtime DLLs beside `larp.exe`.
+
+Licensed under **GPL-3.0-or-later**, as larp and VIctory are. See
+[LICENSE](LICENSE).
+
+---
+
 # larp (Community Enhanced Fork)
 
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)
