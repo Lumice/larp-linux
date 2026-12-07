@@ -100,6 +100,12 @@ each of those off):
   system's, or `--card-budget` where lower) is under 10 GiB, as before; the
   start line now says which and why (`LARP_ALIAS_SHARE=1`/`0` still decides
   it for the run).
+- Without a `shader-replace` folder (beside `larp.exe`, or the build's
+  `target\shader-replace`) `larp run` no longer stops: every program runs as
+  translated, and a warning says what is missing (the ray traced shadows,
+  indirect-light and reflection traces, particle collision, projected
+  decals, the underwater tile classifiers). A folder that
+  `LARP_SHADER_REPLACE` names must still be readable.
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

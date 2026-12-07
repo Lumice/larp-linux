@@ -6,9 +6,11 @@
 //! folder (a distribution's layout), then the build tree's
 //! `target\shader-replace`, where the build compiles the replacements
 //! ([`candidates`] lists them).
-//! `larp run` and `translate` stop at their start, with the folders
-//! they looked for, when none is found or it cannot be read ([`open`]):
-//! the programs the layer runs are those with their replacements.
+//! `larp run` and `translate` stop at their start when the folder
+//! `LARP_SHADER_REPLACE` names, or the one found, cannot be read ([`open`]).
+//! When none of the default folders exists (a package without them), every
+//! program runs as translated, with one warning that says what is missing
+//! ([`ABSENT`]).
 //!
 //! The folder holds `<hash>.<stage>.dxil`: the 16 hex digits the layer
 //! prints for a program, and `vertex`, `pixel`, `compute` or `mesh`. Only
@@ -228,11 +230,33 @@ pub fn open() -> Result<(), String> {
                 );
                 return Ok(HashMap::new());
             }
-            folder().and_then(|dir| read(&dir).map(compact))
+            let named = std::env::var_os("LARP_SHADER_REPLACE").as_deref().and_then(named_folder).is_some();
+            match folder() {
+                Ok(dir) => read(&dir).map(compact),
+                Err(e) => when_absent(named, e).map(|warning| {
+                    tracing::warn!("{warning}");
+                    HashMap::new()
+                }),
+            }
         })
         .as_ref()
         .map(|_| ())
         .map_err(Clone::clone)
+}
+
+/// What the replacements fix, said when they are not there.
+const ABSENT: &str = "every program runs as translated: without the replacements the ray traced shadows (near, \
+     distant and the lights' shadow rays), the screen-probe and irradiance-cache traces (indirect light), the ray \
+     traced reflections, the ray traced particle collision, the projected decals and the screen tile classifiers \
+     (underwater) are missing or wrong. Put the package's shader-replace folder beside larp.exe for them, or set \
+     LARP_SHADER_REPLACE=0 to run without them on purpose";
+
+/// [`open`] when no folder was found (`error`, which lists those looked
+/// for): with `LARP_SHADER_REPLACE` naming one (`named`) it stays an error;
+/// with none of the default folders there, the run goes on without
+/// replacements and this is the warning to say.
+fn when_absent(named: bool, error: String) -> Result<String, String> {
+    if named { Err(error) } else { Ok(format!("{error}; {ABSENT}")) }
 }
 
 /// `LARP_SHADER_REPLACE=0` (or `off`): no replacement is read and every
@@ -1250,4 +1274,14 @@ mod env_tests {
         // Only spaces: as if unset, the default folders are looked for.
         assert_eq!(named_folder(OsStr::new("  ")), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_default_folder_is_a_warning_and_a_named_one_an_error() {
+    let looked = "no replacement shaders: none of these folders exists: X".to_owned();
+    let warning = when_absent(false, looked.clone()).expect("the run goes on");
+    assert!(warning.starts_with(&looked) && warning.contains("ray traced shadows"), "{warning}");
+    assert!(warning.contains("LARP_SHADER_REPLACE=0"));
+    assert_eq!(when_absent(true, looked.clone()), Err(looked));
 }
