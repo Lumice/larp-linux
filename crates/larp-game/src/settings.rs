@@ -644,11 +644,15 @@ pub const PC_MONITOR_GAMMA: f32 = 2.2;
 
 /// `LARP_PC_GAMMA`'s value: the display gamma to encode for in place of
 /// the title's default, while the `gamma` option is at default and the
-/// title holds its own [`TITLE_GAMMA_DEFAULT`]. `1`, `on`, `true` or `yes`:
-/// [`PC_MONITOR_GAMMA`]; a number from 1.6 to 3.2 (such as `2.2`): that
-/// gamma. `None` (off) for no value, `0`, `off`, or anything else.
+/// title holds its own [`TITLE_GAMMA_DEFAULT`]. Unset (the default), `1`,
+/// `on`, `true` or `yes`: [`PC_MONITOR_GAMMA`]; a number from 1.6 to 3.2
+/// (such as `2.2`): that gamma. `None` (off) for `0`, `off`, `false`, `no`,
+/// an empty value, or anything else.
 pub fn pc_gamma_target(value: Option<&str>) -> Option<f32> {
-    let v = value?.trim().to_ascii_lowercase();
+    let Some(v) = value else {
+        return Some(PC_MONITOR_GAMMA);
+    };
+    let v = v.trim().to_ascii_lowercase();
     match v.as_str() {
         "1" | "on" | "true" | "yes" => Some(PC_MONITOR_GAMMA),
         _ => v.parse::<f32>().ok().filter(|g| (1.6..=3.2).contains(g)),
@@ -694,8 +698,11 @@ mod gamma_tests {
 
     #[test]
     fn switch_values() {
-        assert_eq!(pc_gamma_target(None), None);
+        // On by default: unset is a PC monitor's gamma.
+        assert_eq!(pc_gamma_target(None), Some(PC_MONITOR_GAMMA));
         assert_eq!(pc_gamma_target(Some("")), None);
+        assert_eq!(pc_gamma_target(Some("no")), None);
+        assert_eq!(pc_gamma_target(Some(" 0 ")), None);
         assert_eq!(pc_gamma_target(Some("0")), None);
         assert_eq!(pc_gamma_target(Some("off")), None);
         assert_eq!(pc_gamma_target(Some("1")), Some(PC_MONITOR_GAMMA));

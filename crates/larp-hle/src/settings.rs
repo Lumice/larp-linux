@@ -824,7 +824,10 @@ fn pc_gamma_switch(opts: &[Opt], path: &Path) -> Option<f32> {
     let target = pc_gamma_target(text.as_deref());
     let (Some(target), Some(o)) = (target, opts.iter().find(|o| o.def.key == GAMMA_KEY)) else {
         if text.as_deref().is_some_and(|t| !t.trim().is_empty() && !matches!(t.trim(), "0" | "off" | "false" | "no")) {
-            tracing::warn!("settings: LARP_PC_GAMMA={} is not 1/on or a gamma from 1.6 to 3.2, not used", text.unwrap_or_default());
+            tracing::warn!(
+                "settings: LARP_PC_GAMMA={} is not 1/on, 0/off or a gamma from 1.6 to 3.2: off",
+                text.unwrap_or_default()
+            );
         }
         return None;
     };
@@ -840,8 +843,9 @@ fn pc_gamma_switch(opts: &[Opt], path: &Path) -> Option<f32> {
              (F10 Gamma), which is used as it is; set it to default for the switch"
         ),
         None => println!(
-            "gamma          LARP_PC_GAMMA: while gamma is at default (F10 Gamma) and the title holds its own \
-             value 15 (encoded for {:.2}, a TV's), {value} is put in (encoded for {:.2}, for a monitor of {target})",
+            "gamma          LARP_PC_GAMMA (on by default; 0 turns it off): while gamma is at default (F10 Gamma) \
+             and the title holds its own value 15 (encoded for {:.2}, a TV's), {value} is put in (encoded for {:.2}, \
+             for a monitor of {target})",
             title_gamma(15),
             title_gamma(value)
         ),

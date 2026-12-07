@@ -58,8 +58,6 @@ Opt-in switches:
 - `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
   its wave64 retry; see the defaults below.
 - `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
-- `LARP_PC_GAMMA=1`: encode for a PC monitor while the in-game gamma is at
-  its default.
 - `LARP_SWAP_AT_WINDOW=1`: make the swap chain at the window's size.
 - `LARP_VEH_FREELIST_GUARD=1`, `LARP_VEH_REALLOC_FREE=1`: guards for the
   title's vehicle buffer pool lists.
@@ -91,6 +89,9 @@ each of those off):
   `v1.2.0`.
 - The water mosaic fix and its wave64 retry, on in `v1.2.0`, are off unless
   `LARP_WATER_FIX=1`; unset, the shader translation is as before them.
+- `LARP_PC_GAMMA`: encode for a PC monitor (gamma 2.2, or the number given,
+  1.6 to 3.2) while the in-game gamma is at its default. F10 Gamma still
+  wins.
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.
