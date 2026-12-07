@@ -47,9 +47,6 @@ Opt-in switches:
 - `LARP_MOUSE=1` (the default on Windows): keyboard and mouse through Raw
   Input (then `LARP_CONTROLS` as in `v1.2.0`), with `controls.ini` in the
   data dir (`LARP_CONTROLS_INI` names another file).
-- `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
-  driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
-  Wine/Proton only; ignored on Windows.
 - `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
 - `LARP_VIEW_IMAGES_REUSE=1`: reuse view images of the same size.
 - `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
@@ -94,6 +91,11 @@ each of those off):
   instead of a stall); one-time passes are never skipped
   (`LARP_PIPELINE_WAIT_MAX_PENDING`, `LARP_PIPELINE_WAIT_HOLD_FRAMES`). It
   replaces `v1.2.0`'s budgeted wait of the same name.
+- `LARP_PREWARM_ALL` (on by default under Wine/Proton with an NVIDIA GPU;
+  `1` turns it on with another GPU; ignored on Windows): create the listed
+  large pipelines at start-up so the driver caches them
+  (`LARP_PREWARM_MIN_KB`, default 128; `LARP_PREWARM_NV_LIMIT_MB`, default
+  3900).
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

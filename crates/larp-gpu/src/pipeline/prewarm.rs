@@ -1,5 +1,6 @@
-//! Opt-in prewarm of the host driver's own shader cache
-//! (`LARP_PREWARM_ALL=1`): at the start-up hold, the listed graphics
+//! Prewarm of the host driver's own shader cache (`LARP_PREWARM_ALL`; on
+//! by default under Wine with an NVIDIA GPU, `0` turns it off, `1` turns it
+//! on under Wine with another GPU): at the start-up hold, the listed graphics
 //! pipelines whose blob is on disk are created from it and released,
 //! not passed over (`super::blobs::pipeline`), so the driver makes and
 //! caches their code before the world starts.
@@ -12,7 +13,7 @@
 //! listed pipelines passed over at the start, that first creation came
 //! at the pipeline's first draw, on the title's thread: the hitches of play.
 //!
-//! - Only blobs of at least `LARP_PREWARM_MIN_KB` (default 256; 0 = all):
+//! - Only blobs of at least `LARP_PREWARM_MIN_KB` (default 128; 0 = all):
 //!   where the slow creations were, and what the driver's cache can hold
 //!   (NVIDIA's index takes 32-bit offsets, so a cache past 4 GiB is not
 //!   read back).
@@ -27,6 +28,8 @@
 //!   set and readable.
 //! - One line when the hold ends: how many were prewarmed, in what time,
 //!   and how many were left (under the size, in the record, past the limit).
+//! - On by default only under Wine with an NVIDIA adapter: the limit reads
+//!   NVIDIA's cache file, and other drivers' caches are untested here.
 //! - Under Wine only. On Windows (`host::on_wine` false) the switch is
 //!   refused with one warning: its limit reads NVIDIA's Linux cache, which
 //!   is not there, so it would fill the driver's shared Windows cache
@@ -45,6 +48,8 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) on: bool,
+    /// `LARP_PREWARM_ALL` is unset: [`Settings::with_default`] decides.
+    pub(super) unset: bool,
     /// Blobs smaller than this are left to their first draw.
     pub(super) min_bytes: u64,
     /// Stop at a driver cache file of this many bytes (`None`: no limit).
@@ -53,20 +58,31 @@ pub(super) struct Settings {
     pub(super) nv_path: Option<String>,
 }
 
-pub(super) const MIN_KB: u64 = 256;
+pub(super) const MIN_KB: u64 = 128;
 pub(super) const NV_LIMIT_MB: u64 = 3900;
 
 impl Settings {
     pub(super) fn parse(on: Option<&str>, min_kb: Option<&str>, nv_limit_mb: Option<&str>, nv_path: Option<&str>) -> Settings {
+        let unset = on.is_none();
         let on = matches!(on.map(str::trim), Some(v) if !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("off"));
         let number = |raw: Option<&str>, default: u64| raw.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(default);
         let limit_mb = number(nv_limit_mb, NV_LIMIT_MB);
         Settings {
             on,
+            unset,
             min_bytes: number(min_kb, MIN_KB) * 1024,
             nv_limit: (limit_mb > 0).then_some(limit_mb * 1024 * 1024),
             nv_path: nv_path.map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned),
         }
+    }
+
+    /// The default for an unset `LARP_PREWARM_ALL`: on under Wine (`wine`)
+    /// with an NVIDIA adapter (`nvidia`), off otherwise. A set value is kept.
+    pub(super) fn with_default(mut self, wine: bool, nvidia: bool) -> Settings {
+        if self.unset {
+            self.on = wine && nvidia;
+        }
+        self
     }
 
     /// These settings on a host: on Windows (not `wine`) the prewarm is
@@ -91,13 +107,18 @@ fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();
+        let wine = crate::host::on_wine();
+        // Asked first at the start-up hold, long after the host is made; never
+        // made from here (no D3D12 device for a lookup, and no re-entry).
+        let nvidia = crate::host::host_if_initialized().is_some_and(|h| h.is_nvidia());
         let (s, refused) = Settings::parse(
             var("LARP_PREWARM_ALL").as_deref(),
             var("LARP_PREWARM_MIN_KB").as_deref(),
             var("LARP_PREWARM_NV_LIMIT_MB").as_deref(),
             var("__GL_SHADER_DISK_CACHE_PATH").as_deref(),
         )
-        .on_host(crate::host::on_wine());
+        .with_default(wine, nvidia)
+        .on_host(wine);
         if refused {
             tracing::warn!(
                 "pipelines: LARP_PREWARM_ALL is ignored on Windows: its limit reads NVIDIA's Linux shader cache, so \
@@ -111,7 +132,13 @@ fn settings() -> &'static Settings {
                 nv_cache = s.nv_path.as_deref().unwrap_or("(not set)"),
                 record = %s.record_name(),
                 "pipelines: listed ones with a blob are created from it at the start-up hold, so the driver caches \
-                 their code (LARP_PREWARM_ALL)"
+                 their code (LARP_PREWARM_ALL; on by default under Wine with an NVIDIA GPU, 0 turns it off)"
+            );
+        } else if wine {
+            tracing::info!(
+                nvidia,
+                "pipelines: no prewarm of the driver's cache (LARP_PREWARM_ALL is 0, or unset with a GPU that is not \
+                 NVIDIA's)"
             );
         }
         s
@@ -296,7 +323,7 @@ mod tests {
     fn settings_parse() {
         let off = Settings::parse(None, None, None, None);
         assert!(!off.on);
-        assert_eq!(off.min_bytes, 256 * 1024);
+        assert_eq!(off.min_bytes, 128 * 1024);
         assert_eq!(off.nv_limit, Some(3900 * 1024 * 1024));
         assert_eq!(off.nv_path, None);
         assert!(!Settings::parse(Some("0"), None, None, None).on);
@@ -308,7 +335,24 @@ mod tests {
         assert_eq!(on.nv_path.as_deref(), Some("/x/nv"));
         // Bad numbers keep their defaults.
         let bad = Settings::parse(Some("1"), Some("-3"), Some("big"), Some(""));
-        assert_eq!((bad.min_bytes, bad.nv_limit, bad.nv_path), (256 * 1024, Some(3900 * 1024 * 1024), None));
+        assert_eq!((bad.min_bytes, bad.nv_limit, bad.nv_path), (128 * 1024, Some(3900 * 1024 * 1024), None));
+    }
+
+    /// Unset: on under Wine with an NVIDIA adapter only; a set value wins
+    /// on every host (and `on_host` still refuses it on Windows).
+    #[test]
+    fn the_prewarm_is_on_by_default_under_wine_with_nvidia() {
+        for (wine, nvidia, want) in [(true, true, true), (true, false, false), (false, true, false), (false, false, false)] {
+            let unset = Settings::parse(None, None, None, None).with_default(wine, nvidia);
+            assert_eq!(unset.on, want, "unset, wine {wine}, nvidia {nvidia}");
+            let (on_host, refused) = unset.on_host(wine);
+            assert_eq!((on_host.on, refused), (want, false), "unset, wine {wine}, nvidia {nvidia}");
+            let off = Settings::parse(Some("0"), None, None, None).with_default(wine, nvidia);
+            assert!(!off.on, "0, wine {wine}, nvidia {nvidia}");
+            let asked = Settings::parse(Some("1"), None, None, None).with_default(wine, nvidia);
+            assert!(asked.on, "1, wine {wine}, nvidia {nvidia}");
+            assert_eq!(asked.on_host(wine).0.on, wine, "1, wine {wine}, nvidia {nvidia}");
+        }
     }
 
     /// On Windows the prewarm is refused (and said to be), whatever its
