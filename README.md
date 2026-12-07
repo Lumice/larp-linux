@@ -47,7 +47,6 @@ Opt-in switches:
 - `LARP_MOUSE=1` (the default on Windows): keyboard and mouse through Raw
   Input (then `LARP_CONTROLS` as in `v1.2.0`), with `controls.ini` in the
   data dir (`LARP_CONTROLS_INI` names another file).
-- `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
 - `LARP_VIEW_IMAGES_REUSE=1`: reuse view images of the same size.
 - `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
 - `LARP_PERF1_FEED_GRAPHICS=1`, `LARP_PERF1_SUBMIT=1`: copies of small
@@ -106,6 +105,9 @@ each of those off):
   indirect-light and reflection traces, particle collision, projected
   decals, the underwater tile classifiers). A folder that
   `LARP_SHADER_REPLACE` names must still be readable.
+- `LARP_DLSS_MASK` (default `tc`; `1` or `reactive` hands the reactive mask
+  instead, `0` none): under DLSS, the title's transparency-and-composition
+  mask is handed to DLSS as its bias-current-colour mask.
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

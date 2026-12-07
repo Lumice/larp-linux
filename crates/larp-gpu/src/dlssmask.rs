@@ -1,5 +1,6 @@
 //! The title's reactive or transparency-and-composition mask handed to DLSS
-//! as its bias-current-colour mask (`LARP_DLSS_MASK`, off by default).
+//! as its bias-current-colour mask (`LARP_DLSS_MASK`; `tc` by default, `0`
+//! turns it off; it does anything only while DLSS is the upscaler).
 //!
 //! The title's FidelityFX dispatch names, beside colour, depth, motion
 //! vectors and exposure, a reactive mask (`ffxDispatchDescUpscale` +0xD8)
@@ -17,8 +18,9 @@
 //! usual, towards 1 = rely on the current frame; `ffx_upscale.h`,
 //! "reactive"), at the render size, so it is handed over as it is, with no
 //! pass of ours. The transparency-and-composition mask is a weaker hint in
-//! FSR (it softens FSR's lock of thin features), not the same meaning;
-//! `LARP_DLSS_MASK=tc` hands it in its place for an A/B only.
+//! FSR (it softens FSR's lock of thin features), not the same meaning, but
+//! it is what the default (`tc`) hands: many hours of play with it showed no
+//! issue, while `1` (the reactive mask) handed DLSS nothing in one run.
 //!
 //! NGX makes its own shader view of what it is given, from the resource's
 //! format, and reads it in the non-pixel shader resource state. A host copy
@@ -46,11 +48,11 @@ const PARAM_NAME: &str = "DLSS.Input.Bias.Current.Color.Mask";
 /// Which of the title's masks is handed (`LARP_DLSS_MASK`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// None (unset, `0`, `off`, `false`): as before.
+    /// None (`0`, `off`, `false`, `no`, empty, or a value not known).
     Off,
     /// The reactive mask (`1`, `on`, `true`, `reactive`).
     Reactive,
-    /// The transparency-and-composition mask (`tc`, `transparency`).
+    /// The transparency-and-composition mask (unset, `tc`, `transparency`).
     Composition,
 }
 
@@ -73,9 +75,10 @@ impl Source {
     }
 }
 
-/// `LARP_DLSS_MASK`'s value as a [`Source`]; anything not known is off.
+/// `LARP_DLSS_MASK`'s value as a [`Source`]: unset is `tc` (the default);
+/// anything not known is off.
 pub(crate) fn parse(value: Option<&str>) -> Source {
-    let Some(v) = value else { return Source::Off };
+    let Some(v) = value else { return Source::Composition };
     match v.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" | "reactive" => Source::Reactive,
         "tc" | "transparency" | "composition" => Source::Composition,
@@ -93,11 +96,14 @@ pub(crate) fn source() -> Source {
             tracing::info!(
                 mask = source.name(),
                 param = PARAM_NAME,
-                "DLSS: the title's upscaler mask is handed to DLSS as its bias-current-colour mask (LARP_DLSS_MASK)"
+                "DLSS: the title's upscaler mask is handed to DLSS as its bias-current-colour mask (LARP_DLSS_MASK; tc \
+                 by default, 0 turns it off)"
             );
-        } else if raw.as_deref().is_some_and(|v| !matches!(v.trim(), "" | "0")) {
+        } else if raw.as_deref().is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no")) {
             let value = raw.as_deref().unwrap_or("");
             tracing::warn!(value, "DLSS: LARP_DLSS_MASK not known (1, reactive, tc or 0); off");
+        } else {
+            tracing::info!("DLSS: LARP_DLSS_MASK=0: no mask is handed to DLSS");
         }
         source
     })
@@ -261,8 +267,11 @@ mod tests {
 
     #[test]
     fn switch_is_off_unless_asked() {
-        assert_eq!(parse(None), Source::Off);
+        // Unset = tc (the default); 0 = off.
+        assert_eq!(parse(None), Source::Composition);
         assert_eq!(parse(Some("")), Source::Off);
+        assert_eq!(parse(Some("0 ")), Source::Off);
+        assert_eq!(parse(Some("no")), Source::Off);
         assert_eq!(parse(Some("0")), Source::Off);
         assert_eq!(parse(Some("off")), Source::Off);
         assert_eq!(parse(Some("2")), Source::Off);
