@@ -1020,6 +1020,7 @@ pub(crate) mod make;
 mod pipelog;
 mod prewarm;
 mod safewait;
+pub(crate) mod samplers;
 
 /// The 5 s line of host pipelines made on title threads, next to the
 /// frame line (`LARP_PIPELINE_LOG`; nothing when off).

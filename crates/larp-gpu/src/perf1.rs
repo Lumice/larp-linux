@@ -31,8 +31,11 @@
 //!   for it (`crate::host`, `small_and_heap_send`). Up to
 //!   `LARP_PERF1_FEED_GRAPHICS_MAX_KB` (8192) of copies a submission; more
 //!   go to the copy queue as before.
-//! - `LARP_PERF1_SUBMIT`: smaller per-submission work in `Host::submit`
-//!   (no std hasher or per-list vectors on the path).
+//! - `LARP_PERF1_SUBMIT`: the set of buffer objects sent once a submission
+//!   in `Host::submit` uses the fast hasher, not std's. (Its hashed grouping
+//!   of the declared and closed ranges was dropped with upstream v1.2.3:
+//!   #1447 groups the declared ranges by a fast map itself, once a
+//!   submission.)
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -91,7 +94,7 @@ pub(crate) fn feed_graphics_max() -> u64 {
 #[inline]
 pub(crate) fn submit() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    switch(&ON, "LARP_PERF1_SUBMIT", false, "lighter per-submission bookkeeping in Host::submit")
+    switch(&ON, "LARP_PERF1_SUBMIT", false, "the sent-objects set of Host::submit with the fast hasher")
 }
 
 // ---- the clock ----

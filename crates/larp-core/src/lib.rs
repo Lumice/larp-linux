@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod switch;
 pub mod tls;
 
 pub use config::Config;

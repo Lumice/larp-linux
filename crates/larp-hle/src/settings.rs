@@ -181,21 +181,24 @@ pub(super) fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Relaxed)
 }
 
-/// Opt-in (`LARP_KEEP_GAME_TAA=1`) to keep the title's own TAA pass enabled
-/// when DLSS, FSR, or DittoSR is active instead of bypassing it.
+/// Our line keeps the title's own TAA off while DLSS, FSR or DittoSR
+/// answers (`taa` at default reads 0), as before upstream's e6f4f6c reverted
+/// it. `LARP_DLSS_TAA=1` gives upstream's behaviour instead (`taa` at default
+/// keeps the title's value), for a picture A/B; `LARP_KEEP_GAME_TAA=1`, the
+/// old name of the same opt-out, still works.
 fn keep_game_taa() -> bool {
     static KEEP: OnceLock<bool> = OnceLock::new();
     *KEEP.get_or_init(|| {
-        std::env::var("LARP_KEEP_GAME_TAA").is_ok_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1"
-                || trimmed.eq_ignore_ascii_case("true")
-                || trimmed.eq_ignore_ascii_case("on")
-                || trimmed.eq_ignore_ascii_case("yes")
-        })
+        let keep = larp_core::switch::on("LARP_DLSS_TAA") || larp_core::switch::on("LARP_KEEP_GAME_TAA");
+        if keep {
+            tracing::info!("settings: LARP_DLSS_TAA: taa at default keeps the title's value under DLSS/FSR (upstream's behaviour)");
+        }
+        keep
     })
 }
 
+/// The value written for `key`: `explicit` (a pick, or our default), else 0
+/// for `taa` while an external upscaler answers, unless [`keep_game_taa`].
 fn effective_block_value(
     key: &str,
     explicit: Option<f64>,
@@ -272,11 +275,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         std::env::var(var).ok()?
     };
     let value = match s.target {
-        Target::UpscalerScale => text
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| (0.33..=1.0).contains(v)),
+        // One of the option's own values, by its text (as `settings.ini`
+        // takes it), or a part of the output's size.
+        Target::UpscalerScale => {
+            let t = text.trim();
+            s.choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value)
+                .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
+        }
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()
@@ -284,7 +292,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .filter(|r| (1..=1000).contains(r))
             .map(f64::from),
         // One of the option's own values, by its text, or its number; off
-        // also leaves the title's upscaler unhooked
+        // (`off` or `0`) also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
         Target::Upscaler | Target::FrameGenerator => match text.trim() {
             "0" if s.target == Target::Upscaler => Some(0.0),
@@ -378,8 +386,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Language => {
-            const LANG_TAGS: [&str; 9] =
-                ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR"];
+            const LANG_TAGS: [&str; 10] =
+                ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru"];
             let tag = match value {
                 Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
                 _ => None,
@@ -687,6 +695,14 @@ pub fn load(path: PathBuf) {
         applied: false,
         pc_gamma,
     });
+    larp_gpu::on_alt_enter(alt_enter_switched);
+}
+
+/// Alt+Enter switched the window, on the window's thread (`larp_gpu::on_alt_enter`).
+fn alt_enter_switched(borderless: bool) {
+    if let Some(s) = state().as_mut() {
+        extra::alt_enter_switched(s, borderless);
+    }
 }
 
 /// The title's settings manager is hooked: its apply always, its update's
@@ -1152,9 +1168,28 @@ fn thread() -> String {
 
 #[cfg(test)]
 mod tests {
-    use larp_game::settings::{SETTINGS, Target, size_of};
+    use std::path::PathBuf;
 
-    use super::{effective_block_value, legacy_ui_size, parse};
+    use larp_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
+
+    use super::{
+        Opt, Pick, State, applying, effective_block_value, env, file, get, legacy_ui_size, menu, parse, put,
+        state,
+    };
+
+    /// Our line's default: `taa` at default is 0 while DLSS/FSR/DittoSR
+    /// answers; `LARP_DLSS_TAA=1` (`keep_taa`) gives upstream's behaviour.
+    /// Upstream's test below runs with no external upscaler (none is ready
+    /// in a test), where both agree.
+    #[test]
+    fn taa_bypass_follows_external_upscaler_and_explicit_overrides() {
+        assert_eq!(effective_block_value("taa", None, true, false), Some(0.0));
+        assert_eq!(effective_block_value("taa", None, false, false), None);
+        assert_eq!(effective_block_value("taa", Some(1.0), true, false), Some(1.0));
+        assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
+        assert_eq!(effective_block_value("taa", None, true, true), None);
+        assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
@@ -1184,18 +1219,93 @@ mod tests {
         assert_eq!(legacy_ui_size(Some((5160, 2160))), (5160, 2160));
     }
 
+    /// The title's first [`applying`] of a block holding its own `taa`:
+    /// with `taa` at default the block keeps the title's value (nothing of
+    /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
+    /// the title's value is read first. The only test of this module that
+    /// sets [`super::STATE`].
     #[test]
-    fn taa_bypass_follows_external_upscaler_and_explicit_overrides() {
-        // Default TAA is bypassed to 0 when an external upscaler (DLSS/FSR/DittoSR) is active.
-        assert_eq!(effective_block_value("taa", None, true, false), Some(0.0));
-        // Title's own upscaler leaves TAA untouched so the title's default (1) applies.
-        assert_eq!(effective_block_value("taa", None, false, false), None);
-        // Explicit user choice (menu or options.ini) always wins over automatic bypass.
-        assert_eq!(effective_block_value("taa", Some(1.0), true, false), Some(1.0));
-        assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
-        // LARP_KEEP_GAME_TAA=1 opt-out preserves the title's TAA pass even with external upscaling.
-        assert_eq!(effective_block_value("taa", None, true, true), None);
-        // Other settings are unaffected.
-        assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    fn taa_at_default_leaves_the_titles_value_untouched() {
+        let taa = SETTINGS
+            .iter()
+            .find(|s| s.key == "taa")
+            .expect("setting exists");
+        let values: Vec<f64> = taa.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [0.0, 1.0, 2.0]);
+        // Non-zero title value (`1` or `2` depending on profile).
+        const TITLE: f64 = 2.0;
+        // With `taa` at `pick`: the block's `taa` after the apply, and the
+        // title's value as read.
+        let apply = |pick: Pick| {
+            *state() = Some(State {
+                path: PathBuf::new(),
+                file: file::File::parse(""),
+                opts: vec![Opt {
+                    def: taa,
+                    wanted: pick,
+                    running: pick,
+                    queued: None,
+                    title: None,
+                    env: None,
+                    pc_default: None,
+                }],
+                menu: menu::Menu::default(),
+                manager: None,
+                live: false,
+                applied: false,
+                pc_gamma: None,
+            });
+            let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+            let block = copy.as_mut_ptr().cast::<u8>();
+            // SAFETY: our copy, BLOCK_SIZE bytes, on this thread only.
+            let after = unsafe {
+                put(block, taa.target, TITLE);
+                applying(block);
+                get(block, taa.target)
+            };
+            let title = state().take().and_then(|s| s.opts[0].title);
+            (after, title)
+        };
+        assert_eq!(apply(None), (Some(TITLE), Some(TITLE)));
+        for (i, c) in taa.choices.iter().enumerate() {
+            assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
+        }
+    }
+
+    /// `upscaler_mode` read from a variable of its own, so no other test
+    /// or the user's environment can race it.
+    fn scale_from_env(value: &str) -> Option<(String, f64)> {
+        const VAR: &str = "LARP_TEST_663_UPSCALER_SCALE";
+        let def = SETTINGS
+            .iter()
+            .find(|s| s.target == Target::UpscalerScale)
+            .unwrap();
+        let s = Setting {
+            env: Some(VAR),
+            ..*def
+        };
+        // SAFETY: only this test reads or writes this variable.
+        unsafe { std::env::set_var(VAR, value) };
+        let got = env(&s);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(VAR) };
+        got
+    }
+
+    #[test]
+    fn upscaler_scale_env_takes_the_choice_names() {
+        assert_eq!(
+            scale_from_env("quality"),
+            Some(("quality".to_owned(), 2.0 / 3.0))
+        );
+        assert_eq!(
+            scale_from_env(" Ultra Performance "),
+            Some(("Ultra Performance".to_owned(), 1.0 / 3.0))
+        );
+        assert_eq!(scale_from_env("NATIVE"), Some(("NATIVE".to_owned(), 1.0)));
+        // A number still works, in range only.
+        assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
+        assert_eq!(scale_from_env("0.2"), None);
+        assert_eq!(scale_from_env("junk"), None);
     }
 }

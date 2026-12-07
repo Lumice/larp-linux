@@ -182,7 +182,15 @@ impl Pending {
         if keep_drawn {
             super::blobs::take_blob_bytes();
         }
-        let keep_resident = compute || keep_graphics_pipelines() || keep_drawn;
+        // A quad mask variant is kept once made, under the same commit
+        // guard as the drawn ones: the runs list a few hundred
+        // (`super::created::note_quad`) and make them while the title is
+        // held; released there, each was made again at its first draw, and
+        // drawn whole with its base pipeline until then ([`ready`]), which
+        // shows (dithered clouds flickering). Upstream #1640; not counted
+        // under our `LARP_KEEP_DRAWN_MAX`/`_MB` caps (those pick drawn keys).
+        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn;
         let warming = self.needs_blob_only(keep_resident);
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
@@ -201,7 +209,7 @@ impl Pending {
                 KEPT_DRAWN[0].fetch_add(1, Ordering::Relaxed);
                 KEPT_DRAWN[1].fetch_add(super::blobs::take_blob_bytes(), Ordering::Relaxed);
             }
-            if keep_drawn && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
+            if (keep_drawn || keep_quad) && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
                 refresh_drawn_commit_guard();
             }
             let _ = self.made.set(made);
@@ -496,7 +504,7 @@ fn refresh_drawn_commit_guard() {
                 limit_mib = commit.limit >> 20,
                 headroom_mib = commit.headroom() >> 20,
                 floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
-                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline retention to avoid OOM"
+                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
             );
         }
     }
@@ -524,6 +532,14 @@ fn drawn_before(key: &str) -> bool {
             drawn
         })
         .contains(key)
+}
+
+/// Whether a quad mask variant is kept resident once made: yes, unless the
+/// Windows commit headroom fell below the drawn-pipeline floor
+/// ([`refresh_drawn_commit_guard`]), which pauses this retention as it does
+/// the drawn pipelines'.
+fn keeps_quad_variant(is_quad_variant: bool, commit_low: bool) -> bool {
+    is_quad_variant && !commit_low
 }
 
 fn keep_drawn_pipeline(key: &str) -> bool {
@@ -667,6 +683,16 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
         let _timed = Timed(crate::hitch::clock());
         start(p, REQUESTED);
+        if skips_quad_variant(p.lasting(), p.base.is_some(), quad_variant_waits()) {
+            // A `quad_mask` variant that is not lasting never holds the
+            // title's frame, with or without the wait limit:
+            // `draw::State::quad_pipeline` draws with the already made base
+            // while workers make the variant (upstream 8a945e6 #1277, and
+            // d241fd1 #1640 without the limit too). Nothing of the limit is
+            // spent and nothing is skipped, so the never-skip rules
+            // (`super::safewait`) have nothing to keep.
+            return p.made.get()?.as_ref();
+        }
         let limits = if p.lasting() || holding_input() { None } else { wait_limits() };
         // What must not be skipped waits as without the limit (`super::safewait`).
         let kept = limits.and_then(|limits| {
@@ -691,9 +717,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         if let Some(limits) = limits
             && kept.is_none()
         {
-            // A `quad_mask` variant with its base pipeline spends none of
-            // the budget: `draw::State::quad_pipeline` draws with the base
-            // while the variant is made (upstream 8a945e6, #1277).
+            // A `quad_mask` variant (only with `LARP_QUAD_VARIANT_WAIT=1`
+            // here) spends none of the budget either: it draws with its base.
             if p.base.is_none() {
                 wait_budgeted(p, frame, limits.budget);
                 if p.made.get().is_none() {
@@ -712,6 +737,37 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// Whether a draw goes on without its quad mask variant (`Pending::base`
+/// set) while the variant is made: one that is not lasting, unless
+/// `LARP_QUAD_VARIANT_WAIT=1` ([`quad_variant_waits`]), with or without
+/// our wait limit; its draw has the base pipeline meanwhile
+/// (`draw::State::quad_pipeline`). A lasting one (its pixel program bakes
+/// into a target kept across frames) keeps the default wait: drawn whole
+/// there, the pixels the mask leaves out would stay. Upstream d241fd1
+/// (#1640), fitted to our wait limit (`super::safewait`), which replaced
+/// upstream's budgeted wait.
+fn skips_quad_variant(lasting: bool, is_quad_variant: bool, quad_variant_waits: bool) -> bool {
+    is_quad_variant && !lasting && !quad_variant_waits
+}
+
+/// Whether a draw waits for its quad mask variant (`Pending::quad_of`)
+/// being made, `LARP_QUAD_VARIANT_WAIT=1` (the earlier behaviour). By
+/// default it does not: a variant not made yet is made on the thread that
+/// waits for it, the title's, a graphics compile of up to 2.7 s in one run
+/// at sea with the whole frame held. Drawn with its base pipeline meanwhile,
+/// the draw covers the pixels the mask would leave out, for the frames until
+/// the workers have made the variant.
+fn quad_variant_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_QUAD_VARIANT_WAIT").as_deref() == Ok("1");
+        if on {
+            tracing::info!("pipelines: draws wait for their quad mask variant being made (LARP_QUAD_VARIANT_WAIT)");
+        }
+        on
+    })
 }
 
 /// Opt-in per-frame wait limit (`LARP_PIPELINE_WAIT_MS=<ms>`) for
@@ -812,18 +868,14 @@ pub(crate) fn feed_watchdog_at(at: usize) {
 
 /// Whether the watchdog is fed for the whole run and not only while a title
 /// thread waits for a pipeline: with GPU-based validation on
-/// (`LARP_D3D12_GBV` with the debug layer; `crate::host`). Validation
+/// (`LARP_D3D12_GBV` with the debug layer; [`crate::host::d3d12_gbv_on`]). Validation
 /// patches every shader, a pipeline's first use then takes a third of a
 /// second to a second with no title thread in [`wait_for`], and the
 /// world's first frame outlasts the watchdog's 30 seconds (one run
 /// was ended by the watchdog). A frame's time under validation
 /// says nothing the watchdog should judge.
 fn feeds_always() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DEBUG").is_some()
-            && std::env::var_os("LARP_D3D12_GBV").is_some()
-    })
+    crate::host::d3d12_gbv_on()
 }
 
 /// Title threads waiting in [`wait_for`] now.
@@ -857,6 +909,16 @@ fn made_so_far() -> u64 {
 /// Episodes under a second, and their milliseconds (said in the
 /// "host pipelines: all made" line).
 static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Every microsecond a title thread spent in a pipeline wait scope, sampled
+/// or not, including time in a compile past the frame's budget. Sequential
+/// waits for one draw add up; the scopes do not nest.
+static BLOCKED_US: AtomicU64 = AtomicU64::new(0);
+
+/// [`BLOCKED_US`] in ms, for the log.
+fn blocked_ms() -> f64 {
+    BLOCKED_US.load(Ordering::Relaxed) as f64 / 1e3
+}
 
 /// Waits for `p` until it is made: on this thread if no worker has taken
 /// it, else until the worker is done. The watchdog is fed meanwhile
@@ -917,12 +979,14 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    BLOCKED_US.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
     if long_in_play(waited, holding_input()) {
         // Said for the first 16 and then at each power of two: which pipeline
         // a frame of the world stood for, and whether this thread made it.
         static SAID: AtomicU64 = AtomicU64::new(0);
         let nth = SAID.fetch_add(1, Ordering::Relaxed) + 1;
         if nth <= 16 || nth.is_power_of_two() {
+            let (from_blob, compiled) = super::blobs::in_play_counts();
             tracing::info!(
                 ms = waited.as_millis() as u64,
                 made_by_this_thread = here,
@@ -930,6 +994,18 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
                 lasting = p.lasting(),
                 shaders = ?p.shaders,
                 nth,
+                frame,
+                pso = %p.key(),
+                quad = p.base.is_some(),
+                base_pso = p.base.as_ref().map(|base| base.key()),
+                created_in_play = from_blob.n + compiled.n,
+                created_in_play_from_blob = from_blob.n,
+                from_blob_driver_ms = format_args!("{:.1}", from_blob.total_ms),
+                from_blob_longest_ms = format_args!("{:.1}", from_blob.longest_ms),
+                created_in_play_compiled = compiled.n,
+                compiled_driver_ms = format_args!("{:.1}", compiled.total_ms),
+                compiled_longest_ms = format_args!("{:.1}", compiled.longest_ms),
+                blocked_ms_total = format_args!("{:.3}", blocked_ms()),
                 "pipeline: a draw or dispatch waited for its pipeline in play"
             );
         }
@@ -967,12 +1043,21 @@ fn end_episode() {
     }
     let took = ended.duration_since(e.began);
     if took >= Duration::from_secs(1) {
+        let (from_blob, compiled) = super::blobs::in_play_counts();
         tracing::debug!(
             frames_begun_meanwhile = crate::frame::current().saturating_sub(e.frame),
             first_frame = e.frame,
             s = format_args!("{:.1}", took.as_secs_f64()),
             pipelines_made_meanwhile = made_so_far().saturating_sub(e.made),
             made_by_title_threads = MADE_HERE.load(Ordering::Relaxed).saturating_sub(e.here),
+            created_in_play = from_blob.n + compiled.n,
+            created_in_play_from_blob = from_blob.n,
+            from_blob_driver_ms = format_args!("{:.1}", from_blob.total_ms),
+            from_blob_longest_ms = format_args!("{:.1}", from_blob.longest_ms),
+            created_in_play_compiled = compiled.n,
+            compiled_driver_ms = format_args!("{:.1}", compiled.total_ms),
+            compiled_longest_ms = format_args!("{:.1}", compiled.longest_ms),
+            blocked_ms_total = format_args!("{:.3}", blocked_ms()),
             waits = e.waits,
             longest_s = format_args!("{:.1}", e.longest.as_secs_f64()),
             still_being_made = waiting(),
@@ -1133,7 +1218,8 @@ fn claim(p: &Pending) -> bool {
 /// made" line after it never came).
 ///
 /// After the start-up hold, with `LARP_PIPELINE_LOG`, the making is said
-/// (`super::pipelog`), `how` naming the wait it was made in.
+/// (`super::pipelog`), `how` naming the wait it was made in. Its creation
+/// is counted towards the in-play split ([`super::blobs::in_play`]).
 fn make_here(p: &Pending, how: &'static str) {
     let logged = super::pipelog::on() && !holding_input();
     if logged {
@@ -1141,7 +1227,7 @@ fn make_here(p: &Pending, how: &'static str) {
     }
     let began = Instant::now();
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    p.make();
+    super::blobs::in_play(|| p.make());
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     if logged {
         p.logged(super::pipelog::Maker::Title(how), began.elapsed(), super::pipelog::end());
@@ -1213,7 +1299,9 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         bump(p);
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let whole = started.elapsed();
+    BLOCKED_US.fetch_add(whole.as_micros() as u64, Ordering::Relaxed);
+    let waited = whole.min(left);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.frame == frame {
@@ -1580,7 +1668,9 @@ fn run_with_frame_budget(
     }
     let started = Instant::now();
     f(left);
-    let waited = started.elapsed().min(left);
+    let whole = started.elapsed();
+    BLOCKED_US.fetch_add(whole.as_micros() as u64, Ordering::Relaxed);
+    let waited = whole.min(left);
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
@@ -1589,10 +1679,7 @@ fn run_with_frame_budget(
         }
     }
     #[cfg(feature = "diagnostics")]
-    crate::copystat::add(
-        crate::copystat::C::PipelineWaitUs,
-        started.elapsed().as_micros() as u64,
-    );
+    crate::copystat::add(crate::copystat::C::PipelineWaitUs, whole.as_micros() as u64);
 }
 
 fn wait(p: &Pending, frame: u64) {
@@ -1943,10 +2030,19 @@ static PEAK: AtomicU64 = AtomicU64::new(0);
 fn say_drained() {
     use super::blobs::{LOADED, MADE};
     if PEAK.swap(0, Ordering::Relaxed) >= 10 {
+        let (from_blob, compiled) = super::blobs::in_play_counts();
         tracing::debug!(
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
             made_by_title_threads = MADE_HERE.load(Ordering::Relaxed),
+            created_in_play = from_blob.n + compiled.n,
+            created_in_play_from_blob = from_blob.n,
+            from_blob_driver_ms = format_args!("{:.1}", from_blob.total_ms),
+            from_blob_longest_ms = format_args!("{:.1}", from_blob.longest_ms),
+            created_in_play_compiled = compiled.n,
+            compiled_driver_ms = format_args!("{:.1}", compiled.total_ms),
+            compiled_longest_ms = format_args!("{:.1}", compiled.longest_ms),
+            blocked_ms_total = format_args!("{:.3}", blocked_ms()),
             kept_for_draws = KEPT_FOR_DRAWS.load(Ordering::Relaxed),
             kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
             released_unasked = RELEASED.load(Ordering::Relaxed),
@@ -1975,16 +2071,45 @@ fn say_drained() {
 /// on AMD GPUs unless `LARP_AMD_GLASS_PREPASS=1`.
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 
+/// Parses `LARP_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
+fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let mut hashes = Vec::new();
+    let mut invalid = Vec::new();
+    for raw in value.unwrap_or_default().split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let hash = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token)
+            .to_ascii_lowercase();
+        if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !hashes.contains(&hash) {
+                hashes.push(hash);
+            }
+        } else {
+            invalid.push(token.to_owned());
+        }
+    }
+    (hashes, invalid)
+}
+
 /// Shader hashes whose pipelines are skipped via `LARP_LEAVE_OUT=<hash>[,...]`.
 fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        std::env::var("LARP_LEAVE_OUT")
-            .unwrap_or_default()
-            .split(',')
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect()
+        let value = std::env::var("LARP_LEAVE_OUT").ok();
+        let (hashes, invalid) = parse_leave_out(value.as_deref());
+        if !invalid.is_empty() {
+            tracing::warn!(
+                invalid = ?invalid,
+                valid = hashes.len(),
+                "LARP_LEAVE_OUT ignored invalid shader hash entries"
+            );
+        }
+        hashes
     })
 }
 
@@ -2291,5 +2416,73 @@ mod tests {
         // The next frame has its own.
         run_with_frame_budget(&spent, budget, 8, |left| got = left);
         assert_eq!(got, budget);
+    }
+
+    #[test]
+    fn quad_mask_variants_stay_resident_only_while_commit_headroom_holds() {
+        assert!(keeps_quad_variant(true, false));
+        // Low Windows commit headroom pauses their retention, as the drawn pipelines'.
+        assert!(!keeps_quad_variant(true, true));
+        assert!(!keeps_quad_variant(false, false));
+        assert!(!keeps_quad_variant(false, true));
+    }
+
+    /// Upstream #1640 fitted to our wait limit: a quad mask variant that is
+    /// not lasting is not waited for unless `LARP_QUAD_VARIANT_WAIT=1`; a
+    /// lasting one and every other pipeline keep their path.
+    #[test]
+    fn quad_mask_variants_are_not_waited_for_by_default() {
+        assert!(skips_quad_variant(false, true, false));
+        // A lasting variant (a bake target) keeps the default wait.
+        assert!(!skips_quad_variant(true, true, false));
+        // LARP_QUAD_VARIANT_WAIT=1 gives the earlier waits back.
+        assert!(!skips_quad_variant(false, true, true));
+        // Other pipelines are unchanged by it.
+        for lasting in [false, true] {
+            for waits in [false, true] {
+                assert!(!skips_quad_variant(lasting, false, waits));
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_time_counts_the_whole_wait_past_the_frame_budget() {
+        // A title thread making a pipeline itself does not stop at `left`:
+        // the counter keeps the compile past the budget, which the clamped
+        // value used for the give-back would drop.
+        static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+        let before = BLOCKED_US.load(Ordering::Relaxed);
+        run_with_frame_budget(&SPENT, Duration::from_millis(2), 42, |left| {
+            assert!(left <= Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        let added = BLOCKED_US.load(Ordering::Relaxed).saturating_sub(before);
+        assert!(added >= 10_000, "only {added} us of a >=20 ms wait counted");
+    }
+}
+
+#[cfg(test)]
+mod leave_out_tests {
+    use super::parse_leave_out;
+
+    #[test]
+    fn parses_prefixed_and_unprefixed_hashes_case_insensitively() {
+        let (hashes, invalid) = parse_leave_out(Some(
+            " 0xC10E7D95D8266D2A, 0X43FC2AF1F70920F1, c10e7d95d8266d2a, ",
+        ));
+        assert_eq!(hashes, [
+            "c10e7d95d8266d2a",
+            "43fc2af1f70920f1",
+        ]);
+        assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn reports_non_hash_tokens_and_ignores_empty_entries() {
+        let (hashes, invalid) = parse_leave_out(Some(" , all,not-a-hash,0x,1234, "));
+        assert!(hashes.is_empty());
+        assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
+        assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
+        assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
     }
 }

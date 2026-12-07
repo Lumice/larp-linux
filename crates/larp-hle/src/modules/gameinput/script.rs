@@ -217,10 +217,11 @@ struct Script {
 }
 
 /// The steps of a script, or the first bad line (from 1) and what is wrong.
+/// A UTF-8 byte order mark before the first line is skipped (upstream #991).
 fn parse(text: &str) -> Result<Script, (usize, String)> {
     let mut steps = Vec::new();
     let mut names = Vec::new();
-    for (i, line) in text.lines().enumerate() {
+    for (i, line) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default();
         let words: Vec<&str> = line.split_whitespace().collect();
         let Some((first, rest)) = words.split_first() else {
@@ -414,13 +415,22 @@ impl Held {
     }
 
     fn take(&mut self, what: What, now: Instant) {
+        // A button's latest step decides when it goes up: a release an
+        // earlier press left pending is dropped (upstream #748).
         match what {
             What::Press(bit, held) => {
                 self.buttons |= bit;
+                self.releases.retain(|&(_, b)| b != bit);
                 self.releases.push((now + held, bit));
             }
-            What::Down(bit) => self.buttons |= bit,
-            What::Up(bit) => self.buttons &= !bit,
+            What::Down(bit) => {
+                self.buttons |= bit;
+                self.releases.retain(|&(_, b)| b != bit);
+            }
+            What::Up(bit) => {
+                self.buttons &= !bit;
+                self.releases.retain(|&(_, b)| b != bit);
+            }
             What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
             What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
             What::Mark(_) => {}
@@ -900,5 +910,45 @@ world+0s trigger r 0.25
         held.take(What::Trigger(1, 0.0), t);
         held.take(What::Mark(0), t);
         assert_eq!(held.over(host), host);
+    }
+
+    /// Upstream #991: PowerShell 5's `-Encoding UTF8` and Notepad's "UTF-8
+    /// with BOM" start the file with a byte order mark; the first step is
+    /// still read, and a bad line is still named by its number.
+    #[test]
+    fn a_byte_order_mark_does_not_refuse_the_script() {
+        let script = parse("\u{FEFF}1s press X\r\nf10 down X\r\n").expect("the script is read");
+        assert_eq!(
+            script.steps,
+            vec![step(When::After(Anchor::Start, S(1)), What::Press(X, PRESS)), step(When::Frame(10), What::Down(X))]
+        );
+        assert_eq!(parse("\u{FEFF}1s press X\nnope\n").unwrap_err().0, 2);
+    }
+
+    /// Upstream #748: `down` holds the button until an `up`, so the release a
+    /// `press` of the same button left pending must not let it go; a second
+    /// press holds it for its own time from when it is made.
+    #[test]
+    fn a_held_button_outlasts_an_earlier_press_of_it() {
+        let t = Instant::now();
+        let mut held = Held::default();
+        held.take(What::Press(A, Duration::from_millis(1)), t);
+        held.take(What::Down(A), t);
+        held.release(t + Duration::from_millis(20));
+        assert_eq!(held.buttons & A, A);
+
+        let mut held = Held::default();
+        held.take(What::Press(B, Duration::from_millis(1)), t);
+        held.take(What::Press(B, Duration::from_millis(10_000)), t);
+        held.release(t + Duration::from_millis(20));
+        assert_eq!(held.buttons & B, B);
+        held.release(t + Duration::from_millis(10_000));
+        assert_eq!(held.buttons & B, 0);
+
+        // An `up` drops the press's pending release too.
+        let mut held = Held::default();
+        held.take(What::Press(X, Duration::from_millis(100)), t);
+        held.take(What::Up(X), t);
+        assert!(held.releases.is_empty());
     }
 }

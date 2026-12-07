@@ -830,6 +830,8 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // Our line's TAA default follows the upscaler (`super::effective_block_value`):
+    // a change of upscaler gives a `taa` left at default its value again.
     if def.target == Target::Upscaler
         && s.live
         && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
