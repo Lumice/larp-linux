@@ -181,20 +181,34 @@ pub(super) fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Relaxed)
 }
 
-/// Our line keeps the title's own TAA off while DLSS, FSR or DittoSR
-/// answers (`taa` at default reads 0), as before upstream's e6f4f6c reverted
-/// it. `LARP_DLSS_TAA=1` gives upstream's behaviour instead (`taa` at default
-/// keeps the title's value), for a picture A/B; `LARP_KEEP_GAME_TAA=1`, the
-/// old name of the same opt-out, still works.
+/// `taa` at default keeps the title's own value while DLSS, FSR or DittoSR
+/// answers, as upstream does since its e6f4f6c (`LARP_DLSS_TAA`, on by
+/// default). `LARP_DLSS_TAA=0` gives the older behaviour instead (`taa` at
+/// default reads 0 while an external upscaler answers). `LARP_KEEP_GAME_TAA`,
+/// the old name of the switch, is read when `LARP_DLSS_TAA` is unset.
 fn keep_game_taa() -> bool {
     static KEEP: OnceLock<bool> = OnceLock::new();
     *KEEP.get_or_init(|| {
-        let keep = larp_core::switch::on("LARP_DLSS_TAA") || larp_core::switch::on("LARP_KEEP_GAME_TAA");
+        let keep = keep_game_taa_from(std::env::var_os("LARP_DLSS_TAA").is_some(), |name| {
+            larp_core::switch::on_by_default(name)
+        });
         if keep {
-            tracing::info!("settings: LARP_DLSS_TAA: taa at default keeps the title's value under DLSS/FSR (upstream's behaviour)");
+            tracing::info!(
+                "settings: LARP_DLSS_TAA (on by default; 0 turns it off): taa at default keeps the title's value \
+                 under DLSS/FSR (upstream's behaviour)"
+            );
+        } else {
+            tracing::info!("settings: LARP_DLSS_TAA=0: taa at default is 0 while DLSS/FSR answers");
         }
         keep
     })
+}
+
+/// [`keep_game_taa`]'s answer: `LARP_DLSS_TAA` when it is set
+/// (`dlss_taa_set`), else the old name `LARP_KEEP_GAME_TAA`; `on` reads a
+/// switch that is on by default.
+fn keep_game_taa_from(dlss_taa_set: bool, on: impl Fn(&str) -> bool) -> bool {
+    if dlss_taa_set { on("LARP_DLSS_TAA") } else { on("LARP_KEEP_GAME_TAA") }
 }
 
 /// The value written for `key`: `explicit` (a pick, or our default), else 0
@@ -1177,10 +1191,10 @@ mod tests {
         state,
     };
 
-    /// Our line's default: `taa` at default is 0 while DLSS/FSR/DittoSR
-    /// answers; `LARP_DLSS_TAA=1` (`keep_taa`) gives upstream's behaviour.
-    /// Upstream's test below runs with no external upscaler (none is ready
-    /// in a test), where both agree.
+    /// With `LARP_DLSS_TAA=0` (`keep_taa` false): `taa` at default is 0
+    /// while DLSS/FSR/DittoSR answers. By default (`keep_taa`) it keeps the
+    /// title's value, as upstream. Upstream's test below runs with no
+    /// external upscaler (none is ready in a test), where both agree.
     #[test]
     fn taa_bypass_follows_external_upscaler_and_explicit_overrides() {
         assert_eq!(effective_block_value("taa", None, true, false), Some(0.0));
@@ -1189,6 +1203,25 @@ mod tests {
         assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
         assert_eq!(effective_block_value("taa", None, true, true), None);
         assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    }
+
+    /// `LARP_DLSS_TAA` is on by default (upstream's behaviour); `0` turns it
+    /// off; the old name `LARP_KEEP_GAME_TAA` counts only while it is unset.
+    #[test]
+    fn dlss_taa_is_on_by_default_and_zero_turns_it_off() {
+        use std::collections::HashMap;
+        let read = |vars: &[(&str, &str)]| {
+            let vars: HashMap<&str, &str> = vars.iter().copied().collect();
+            super::keep_game_taa_from(vars.contains_key("LARP_DLSS_TAA"), |name| {
+                vars.get(name).is_none_or(|v| !matches!(v.trim(), "" | "0" | "off" | "false" | "no"))
+            })
+        };
+        assert!(read(&[]), "unset: on");
+        assert!(read(&[("LARP_DLSS_TAA", "1")]));
+        assert!(!read(&[("LARP_DLSS_TAA", "0")]));
+        assert!(!read(&[("LARP_KEEP_GAME_TAA", "0")]), "the old name still turns it off");
+        assert!(read(&[("LARP_DLSS_TAA", "1"), ("LARP_KEEP_GAME_TAA", "0")]), "the new name wins");
+        assert!(!read(&[("LARP_DLSS_TAA", "0"), ("LARP_KEEP_GAME_TAA", "1")]), "the new name wins");
     }
 
     #[test]
