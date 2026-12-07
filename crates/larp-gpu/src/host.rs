@@ -2511,6 +2511,49 @@ fn create() -> windows::core::Result<Host> {
     }
 }
 
+/// The adapter a host device would most likely be made on, without making
+/// one: the first high-performance adapter that is not a software one (the
+/// device's own pick also asks for enhanced barriers, [`create_host_device`]).
+/// For `larp options` and the preset of `larp-options.ini`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterInfo {
+    pub name: String,
+    /// PCI vendor id: 0x10de NVIDIA, 0x1002 AMD, 0x8086 Intel.
+    pub vendor: u32,
+    /// Its own memory, in bytes (`DedicatedVideoMemory`).
+    pub dedicated: u64,
+}
+
+/// [`AdapterInfo`] of the first high-performance hardware adapter, if any.
+pub fn adapter_info() -> Option<AdapterInfo> {
+    // SAFETY: plain DXGI enumeration; nothing is made on the adapter.
+    unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        let mut idx = 0u32;
+        while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
+            idx += 1;
+            let Ok(d) = adapter.GetDesc1() else { continue };
+            if d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+            return Some(AdapterInfo {
+                name: String::from_utf16_lossy(&d.Description[..end]),
+                vendor: d.VendorId,
+                dedicated: d.DedicatedVideoMemory as u64,
+            });
+        }
+        None
+    }
+}
+
+/// The primary monitor's size in pixels, if the system says one.
+pub fn primary_monitor_size() -> Option<(u32, u32)> {
+    // SAFETY: plain metric reads.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (w > 0 && h > 0).then_some((w as u32, h as u32))
+}
+
 /// Selects the first high-performance hardware D3D12 adapter that supports
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the

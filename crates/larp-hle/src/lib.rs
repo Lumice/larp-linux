@@ -42,6 +42,10 @@ pub mod vehicle;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+/// The host as `larp options` sees it before a device is made.
+pub mod hostinfo {
+    pub use larp_gpu::{AdapterInfo, adapter_info, on_wine, primary_monitor_size};
+}
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

@@ -20,6 +20,7 @@ mod mods;
 mod native_1440p;
 #[cfg(windows)]
 mod nvprofile;
+mod options;
 mod pieces;
 mod run;
 mod shader;
@@ -143,6 +144,14 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    /// Read `larp-options.ini` (beside `bin\`, or `LARP_OPTIONS_INI`) and
+    /// say what `larp run` would choose on this host: preset, console,
+    /// budgets, resolution, frame cap, input. Starts nothing.
+    Options {
+        /// Print the choices (the only action for now).
+        #[arg(long)]
+        print: bool,
+    },
     /// Bundle the latest logs and settings into a `.zip` with the Windows
     /// username stripped out for safe bug reports.
     ZipLogs,
@@ -168,7 +177,7 @@ enum Unimplemented {
     Zero,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Console {
     SeriesX,
     SeriesS,
@@ -247,6 +256,11 @@ fn main() -> Result<()> {
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
+            // Then `larp-options.ini` and its preset, where neither the
+            // environment, the command line nor the menu says it.
+            let preset = options::apply();
+            let stream_budget = stream_budget.or(preset.stream_budget);
+            let card_budget = card_budget.or(preset.card_budget);
             // Decided here, before any thread-local value is made.
             tracing::info!("{}", larp_core::tls::describe());
             if let Some(host) = host {
@@ -259,12 +273,14 @@ fn main() -> Result<()> {
                 strict,
                 execute,
                 console,
+                preset.console,
                 stream_budget,
                 card_budget,
                 &title_args,
             )
         }
         Command::Config => show_config(),
+        Command::Options { print: _ } => options::print(),
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {

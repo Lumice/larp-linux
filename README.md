@@ -113,6 +113,16 @@ each of those off):
   stall (`LARP_STALL_DUMP_S`, `LARP_STALL_DUMP2_S`, `LARP_STALL_DUMP_GAP_S`,
   `LARP_STALL_DUMP_MAX`).
 
+`larp-options.ini` (beside `bin\`, beside `larp.exe`, in the working folder,
+or where `LARP_OPTIONS_INI` points) holds the few options a release package
+ships: `preset` (`auto` picks `16gb`, `12gb` or `8gb` by the adapter's memory,
+or `deck` with `SteamDeck=1`; only `12gb` is tested), `resolution`,
+`frame_rate` and `display`. Each preset row gives a console, card and stream
+budgets, an upscaler mode and a frame cap. The environment, the command line
+and the F10 menu go first; the title's options it gives can still be changed
+in F10. `larp options --print` says what a run would choose on this host
+(`LARP_FAKE_VRAM_MB` stands in for the adapter's memory there only).
+
 It can be cross-built on Linux for `x86_64-pc-windows-gnu` with mingw-w64
 (`cargo build --release -p larp --target x86_64-pc-windows-gnu`, with `DXC`
 pointing at a `dxc` build). Link libstdc++ and libgcc statically, or put the

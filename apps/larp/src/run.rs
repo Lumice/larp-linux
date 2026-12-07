@@ -10,6 +10,7 @@ pub fn run(
     strict: bool,
     execute: bool,
     console: Option<Console>,
+    preset_console: Console,
     stream_budget: Option<u64>,
     card_budget: Option<u64>,
     title_args: &[String],
@@ -89,10 +90,15 @@ pub fn run(
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
     // The command line's console, else the one chosen in the settings menu
-    // (kept beside the settings file), else Series X.
+    // (kept beside the settings file), else the larp-options.ini preset's
+    // (Series X without a file on a card of 10 GiB or more).
     let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
     larp_hle::settings::console_from_command_line(console.is_some());
-    let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
+    let console = console.unwrap_or(match chosen {
+        Some(true) => Console::SeriesS,
+        Some(false) => Console::SeriesX,
+        None => preset_console,
+    });
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,

@@ -648,6 +648,16 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    for (key, value) in PRESET_DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == *key) else { continue };
+        if o.wanted.is_some() || o.env.is_some() {
+            continue;
+        }
+        if let Some(pick @ Some(_)) = parse(o.def, value) {
+            o.wanted = pick;
+            println!("settings       {key}={value}: the larp-options.ini preset's, while {} sets none (F10 changes it)", path.display());
+        }
+    }
     for o in &mut opts {
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
@@ -814,6 +824,18 @@ mod count {
             if queued { "yes" } else { "no" }
         );
     }
+}
+
+/// Values of the title's options that `larp-options.ini`'s preset gives
+/// ([`preset_default`]).
+static PRESET_DEFAULTS: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// The preset of `larp-options.ini` (`larp run`, before the title starts)
+/// gives option `key` the value `value` (its text in `settings.ini`): it is
+/// taken while neither `settings.ini` nor the environment sets the option,
+/// as if the file held it, so the F10 menu still changes it.
+pub fn preset_default(key: &'static str, value: &'static str) {
+    PRESET_DEFAULTS.lock().unwrap_or_else(|e| e.into_inner()).push((key, value));
 }
 
 /// `LARP_PC_GAMMA` (`larp_game::settings::pc_gamma_target`): its target
