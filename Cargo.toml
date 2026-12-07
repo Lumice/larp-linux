@@ -67,7 +67,11 @@ opt-level = 2
 debug = "line-tables-only"
 # Across crates: every title call enters `larp-hle` and crosses into
 # `larp-gpu`, and without this nothing is inlined over that line.
-lto = "thin"
+# Fat LTO with one codegen unit (as Darner builds): the whole program is
+# optimised as one module, so the title-call to GPU-layer paths inline
+# across crates the way one crate's code does. Slower to build.
+lto = "fat"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p larp --features diagnostics`),
