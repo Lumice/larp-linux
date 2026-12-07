@@ -1,5 +1,6 @@
 //! Full Mouse & Keyboard support for `larp` (`LARP_CONTROLS=auto|mnk|pad`).
-//! On our Linux line it is off unless `LARP_MOUSE=1` ([`switched_on`]), and
+//! On our Linux line it is off under Wine unless `LARP_MOUSE=1` and on
+//! Windows on unless `LARP_MOUSE` says otherwise ([`switched_on`]), and
 //! `controls.ini` is first looked for beside `settings.ini` in the data dir.
 //!
 //! - Raw Input (`WM_INPUT`) mouse look mapped smoothly to the right analog stick
@@ -33,12 +34,22 @@ pub enum ControlsMode {
 }
 
 /// `LARP_MOUSE=1`: keyboard + mouse on (then `LARP_CONTROLS` as upstream).
-/// Anything else, or unset: off on our Linux line (upstream: on by
-/// default), the input path as before the keyboard + mouse port: pads, and
-/// the keyboard's stand-in pad until a host pad is used.
+/// Any other value: off, the input path as before the keyboard + mouse
+/// port: pads, and the keyboard's stand-in pad until a host pad is used.
+/// Unset or empty: off under Wine (our Linux line's default), on on
+/// Windows (upstream's default).
 pub fn switched_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_MOUSE").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| switched_on_by(std::env::var("LARP_MOUSE").ok().as_deref(), super::on_wine()))
+}
+
+/// [`switched_on`] for a `LARP_MOUSE` value and a host: the value, if any,
+/// wins; without one, off under Wine and on elsewhere.
+pub(crate) fn switched_on_by(raw: Option<&str>, wine: bool) -> bool {
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => v == "1",
+        None => !wine,
+    }
 }
 
 pub fn controls_mode() -> ControlsMode {
@@ -1262,7 +1273,7 @@ pub(crate) fn live_enabled() -> bool {
 
 pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
     if controls_mode() == ControlsMode::Pad {
-        return Err("fixed by LARP_CONTROLS=pad, or LARP_MOUSE unset (keyboard + mouse off on this build)".to_owned());
+        return Err("fixed by LARP_CONTROLS=pad, or keyboard + mouse off (LARP_MOUSE not 1; unset under Wine)".to_owned());
     }
     mutate_and_save(|s| {
         s.enabled = on;

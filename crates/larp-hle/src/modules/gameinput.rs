@@ -33,6 +33,27 @@ mod script;
 mod sdl;
 mod stats;
 
+/// Whether we run under Wine (`larp_gpu::on_wine`). It picks the input
+/// defaults: under Wine our Linux line's (keyboard + mouse and the
+/// PlayStation HID pads off unless asked), on Windows upstream's (on).
+/// A test sets it with [`set_test_wine`].
+pub(crate) fn on_wine() -> bool {
+    #[cfg(test)]
+    if let Some(wine) = *TEST_WINE.lock().unwrap_or_else(PoisonError::into_inner) {
+        return wine;
+    }
+    larp_gpu::on_wine()
+}
+
+/// A test's answer in place of [`on_wine`]'s (`None`: the host's).
+#[cfg(test)]
+static TEST_WINE: Mutex<Option<bool>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_test_wine(wine: Option<bool>) {
+    *TEST_WINE.lock().unwrap_or_else(PoisonError::into_inner) = wine;
+}
+
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
     playstation::present()
@@ -231,6 +252,34 @@ static ACTIVITY: PadActivity = PadActivity::new();
 
 fn maps_keys() -> bool {
     ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
+}
+
+/// The input defaults follow the host (the Wine check, overridden here):
+/// keyboard + mouse and the PlayStation HID pads off under Wine and on
+/// (upstream's auto) on Windows while their switches are unset; a switch
+/// set to 0 or 1 wins on both.
+#[cfg(test)]
+#[test]
+fn input_defaults_follow_the_host_unless_a_switch_is_set() {
+    use playstation::{Mode, parse_dualsense_mode};
+    let host = || {
+        let mouse = |raw| mouse::switched_on_by(raw, on_wine());
+        let pads = |raw| parse_dualsense_mode(raw, on_wine());
+        (mouse(None), mouse(Some("0")), mouse(Some("1")), pads(None), pads(Some("0")), pads(Some("1")))
+    };
+    set_test_wine(Some(true));
+    let wine = host();
+    set_test_wine(Some(false));
+    let windows = host();
+    set_test_wine(None);
+    // (mouse unset, 0, 1, pads unset, 0, 1)
+    assert_eq!(wine, (false, false, true, Mode::Off, Mode::Off, Mode::Both));
+    assert_eq!(windows, (true, false, true, Mode::Auto, Mode::Off, Mode::Both));
+    // An empty value counts as unset; any other value than 1 turns the mouse off.
+    for (raw, under_wine, on_windows) in [(" ", false, true), ("yes", false, false), (" 1 ", true, true)] {
+        assert_eq!(mouse::switched_on_by(Some(raw), true), under_wine, "{raw:?} under Wine");
+        assert_eq!(mouse::switched_on_by(Some(raw), false), on_windows, "{raw:?} on Windows");
+    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,12 @@
 //!   set and readable.
 //! - One line when the hold ends: how many were prewarmed, in what time,
 //!   and how many were left (under the size, in the record, past the limit).
+//! - Under Wine only. On Windows (`host::on_wine` false) the switch is
+//!   refused with one warning: its limit reads NVIDIA's Linux cache, which
+//!   is not there, so it would fill the driver's shared Windows cache
+//!   without a bound and may evict other programs' entries; and its gain
+//!   was measured under vkd3d-proton, whose blobs hold SPIR-V the driver
+//!   compiles again, while a native blob holds the driver's own code.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -63,6 +69,16 @@ impl Settings {
         }
     }
 
+    /// These settings on a host: on Windows (not `wine`) the prewarm is
+    /// off, and the second value says whether it was asked for there.
+    pub(super) fn on_host(mut self, wine: bool) -> (Settings, bool) {
+        let refused = self.on && !wine;
+        if refused {
+            self.on = false;
+        }
+        (self, refused)
+    }
+
     /// The record's file name: one per driver cache.
     pub(super) fn record_name(&self) -> String {
         let path = self.nv_path.as_deref().unwrap_or("");
@@ -75,12 +91,19 @@ fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();
-        let s = Settings::parse(
+        let (s, refused) = Settings::parse(
             var("LARP_PREWARM_ALL").as_deref(),
             var("LARP_PREWARM_MIN_KB").as_deref(),
             var("LARP_PREWARM_NV_LIMIT_MB").as_deref(),
             var("__GL_SHADER_DISK_CACHE_PATH").as_deref(),
-        );
+        )
+        .on_host(crate::host::on_wine());
+        if refused {
+            tracing::warn!(
+                "pipelines: LARP_PREWARM_ALL is ignored on Windows: its limit reads NVIDIA's Linux shader cache, so \
+                 here it could fill the driver's shared cache without a bound (it is for Wine/Proton only)"
+            );
+        }
         if s.on {
             tracing::info!(
                 min_kb = s.min_bytes / 1024,
@@ -286,6 +309,22 @@ mod tests {
         // Bad numbers keep their defaults.
         let bad = Settings::parse(Some("1"), Some("-3"), Some("big"), Some(""));
         assert_eq!((bad.min_bytes, bad.nv_limit, bad.nv_path), (256 * 1024, Some(3900 * 1024 * 1024), None));
+    }
+
+    /// On Windows the prewarm is refused (and said to be), whatever its
+    /// limits; under Wine the settings are kept as they are.
+    #[test]
+    fn the_prewarm_is_refused_on_windows() {
+        let asked = Settings::parse(Some("1"), Some("0"), Some("0"), Some("/x/nv"));
+        assert_eq!(asked.clone().on_host(true), (asked.clone(), false));
+        let (windows, refused) = asked.clone().on_host(false);
+        assert!(refused && !windows.on);
+        assert_eq!(Settings { on: true, ..windows }, asked);
+        let unset = Settings::parse(None, None, None, None);
+        assert_eq!(unset.clone().on_host(false), (unset.clone(), false));
+        assert_eq!(unset.clone().on_host(true), (unset, false));
+        let off = Settings::parse(Some("0"), None, None, None);
+        assert_eq!(off.clone().on_host(false), (off, false));
     }
 
     #[test]

@@ -920,12 +920,13 @@ pub(super) enum Mode {
     Both,
 }
 
-fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
-    // Unset or empty: off on our Linux line (upstream: auto), so no HID scan
-    // thread runs and the prompts are not switched by a connected pad. The
-    // pads come from SDL first anyway (`gameinput::host`).
+pub(super) fn parse_dualsense_mode(raw: Option<&str>, wine: bool) -> Mode {
+    // Unset or empty: under Wine off on our Linux line, so no HID scan
+    // thread runs and the prompts are not switched by a connected pad (the
+    // pads come from SDL first anyway, `gameinput::host`); on Windows auto,
+    // upstream's default.
     let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Mode::Off;
+        return if wine { Mode::Off } else { Mode::Auto };
     };
     if val == "0"
         || val.eq_ignore_ascii_case("off")
@@ -942,7 +943,8 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
 /// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// anything else only while XInput lists none. Unset: off under Wine, auto
+/// on Windows.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     #[cfg(test)]
@@ -950,13 +952,13 @@ pub(super) fn mode() -> Mode {
         return mode;
     }
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
-        parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref())
+        parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref(), super::on_wine())
     });
     *MODE
 }
 
 /// A test's [`mode`] in place of `LARP_DUALSENSE`'s: upstream's tests were
-/// written for its default (auto), ours is off.
+/// written for its default (auto), ours under Wine is off.
 #[cfg(test)]
 static TEST_MODE: std::sync::Mutex<Option<Mode>> = std::sync::Mutex::new(None);
 
@@ -2170,12 +2172,15 @@ mod tests {
         assert_eq!(parse_trigger_setting(Some("2 ")), TriggerSetting::Test);
         assert_eq!(parse_trigger_setting(Some(" 3 ")), TriggerSetting::Demo);
 
-        assert_eq!(parse_dualsense_mode(None), Mode::Off);
-        assert_eq!(parse_dualsense_mode(Some(" ")), Mode::Off);
-        assert_eq!(parse_dualsense_mode(Some("auto")), Mode::Auto);
-        assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
-        assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
-        assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
+        for wine in [true, false] {
+            let unset = if wine { Mode::Off } else { Mode::Auto };
+            assert_eq!(parse_dualsense_mode(None, wine), unset);
+            assert_eq!(parse_dualsense_mode(Some(" "), wine), unset);
+            assert_eq!(parse_dualsense_mode(Some("auto"), wine), Mode::Auto);
+            assert_eq!(parse_dualsense_mode(Some("0 "), wine), Mode::Off);
+            assert_eq!(parse_dualsense_mode(Some(" off "), wine), Mode::Off);
+            assert_eq!(parse_dualsense_mode(Some("1 "), wine), Mode::Both);
+        }
 
         assert!(parse_flag(Some("1")));
         assert!(parse_flag(Some("1 ")));
