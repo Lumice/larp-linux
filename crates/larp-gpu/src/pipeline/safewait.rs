@@ -1,5 +1,6 @@
-//! What keeps the opt-in wait limit (`LARP_PIPELINE_WAIT_MS`,
-//! `super::make::ready`) from skipping a draw whose loss lasts.
+//! What keeps the wait limit (`LARP_PIPELINE_WAIT_MS`, `super::make::ready`;
+//! [`WINE_BUDGET_MS`] by default under Wine, off on Windows) from skipping a
+//! draw whose loss lasts.
 //!
 //! With the limit on, a draw whose graphics pipeline is not made within the
 //! frame's limit is skipped. In one run (play-20261205-195104) that skipped
@@ -68,6 +69,10 @@ pub(super) struct Limits {
 }
 
 pub(super) const MAX_PENDING: u64 = 16;
+/// The budget when `LARP_PIPELINE_WAIT_MS` is unset under Wine: what our
+/// play setup runs with. On Windows the limit stays off unless set (a
+/// native driver's pipeline cache does not have the hitch it hides).
+pub(super) const WINE_BUDGET_MS: u64 = 8;
 pub(super) const HOLD_FRAMES: u64 = 300;
 
 /// Frames with no game tick that make the next tick a load's end.
@@ -81,10 +86,20 @@ pub(super) const BUSY_PIPELINES: u64 = 32;
 pub(super) const QUIET_RUN: u64 = 3;
 
 impl Limits {
-    /// From the variables' values; `None` (the limit off) unless the budget
-    /// is a whole number of milliseconds above 0.
-    pub(super) fn parse(budget: Option<&str>, max_pending: Option<&str>, hold_frames: Option<&str>) -> Option<Limits> {
-        let ms = budget?.trim().parse::<u64>().ok().filter(|&ms| ms > 0)?;
+    /// From the variables' values: the budget is the whole number of
+    /// milliseconds given, or [`WINE_BUDGET_MS`] when it is unset and `wine`.
+    /// `None` (the limit off) for 0, any other value, or unset on Windows.
+    pub(super) fn parse(
+        budget: Option<&str>,
+        max_pending: Option<&str>,
+        hold_frames: Option<&str>,
+        wine: bool,
+    ) -> Option<Limits> {
+        let ms = match budget {
+            Some(v) => v.trim().parse::<u64>().ok().filter(|&ms| ms > 0)?,
+            None if wine => WINE_BUDGET_MS,
+            None => return None,
+        };
         let count = |raw: Option<&str>, default: u64| raw.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(default);
         Some(Limits {
             budget: Duration::from_millis(ms),
@@ -380,19 +395,38 @@ mod tests {
 
     #[test]
     fn limits_parse() {
-        assert_eq!(Limits::parse(None, Some("4"), None), None);
-        assert_eq!(Limits::parse(Some("0"), None, None), None);
-        assert_eq!(Limits::parse(Some("x"), None, None), None);
+        for wine in [false, true] {
+            assert_eq!(Limits::parse(Some("0"), None, None, wine), None);
+            assert_eq!(Limits::parse(Some("x"), None, None, wine), None);
+            assert_eq!(
+                Limits::parse(Some(" 8 "), None, None, wine),
+                Some(Limits { budget: Duration::from_millis(8), max_pending: MAX_PENDING, hold_frames: HOLD_FRAMES })
+            );
+            assert_eq!(
+                Limits::parse(Some("4"), Some("2"), Some(" 0"), wine),
+                Some(Limits { budget: Duration::from_millis(4), max_pending: 2, hold_frames: 0 })
+            );
+            // A bad override keeps its default.
+            assert_eq!(
+                Limits::parse(Some("4"), Some("-1"), Some("lots"), wine).map(|l| (l.max_pending, l.hold_frames)),
+                Some((16, 300))
+            );
+        }
+    }
+
+    /// Unset: 8 ms under Wine, off on Windows; `0` turns it off on both.
+    #[test]
+    fn the_limit_is_on_by_default_under_wine_only() {
         assert_eq!(
-            Limits::parse(Some(" 8 "), None, None),
-            Some(Limits { budget: Duration::from_millis(8), max_pending: MAX_PENDING, hold_frames: HOLD_FRAMES })
+            Limits::parse(None, None, None, true),
+            Some(Limits { budget: Duration::from_millis(WINE_BUDGET_MS), max_pending: MAX_PENDING, hold_frames: HOLD_FRAMES })
         );
-        assert_eq!(
-            Limits::parse(Some("4"), Some("2"), Some(" 0")),
-            Some(Limits { budget: Duration::from_millis(4), max_pending: 2, hold_frames: 0 })
-        );
-        // A bad override keeps its default.
-        assert_eq!(Limits::parse(Some("4"), Some("-1"), Some("lots")).map(|l| (l.max_pending, l.hold_frames)), Some((16, 300)));
+        assert_eq!(WINE_BUDGET_MS, 8);
+        assert_eq!(Limits::parse(None, Some("4"), None, true).map(|l| l.max_pending), Some(4));
+        assert_eq!(Limits::parse(None, Some("4"), None, false), None);
+        assert_eq!(Limits::parse(None, None, None, false), None);
+        assert_eq!(Limits::parse(Some("0"), None, None, true), None);
+        assert_eq!(Limits::parse(Some(""), None, None, true), None);
     }
 
     #[test]

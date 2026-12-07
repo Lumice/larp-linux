@@ -770,15 +770,16 @@ fn quad_variant_waits() -> bool {
     })
 }
 
-/// Opt-in per-frame wait limit (`LARP_PIPELINE_WAIT_MS=<ms>`) for
+/// Per-frame wait limit (`LARP_PIPELINE_WAIT_MS=<ms>`; 8 ms by default under
+/// Wine, off on Windows, `super::safewait::Limits::parse`) for
 /// graphics pipelines that are not [`Pending::lasting`]: title threads wait
 /// at most that long per title frame (over all threads together) for a
 /// worker to make one, never make it themselves, and the draw is skipped
 /// if it is not made by then (pop-in instead of a stall), unless it must
 /// not be (`super::safewait`: one-time passes, pixel shaders that write
 /// through unordered access, a load's burst, the frames after the world's
-/// start and after a load), which waits as without the limit. Unset or 0:
-/// the default waits ([`waits_for_all`], [`wait`]), unchanged. Not used
+/// start and after a load), which waits as without the limit. 0 (or unset
+/// on Windows): the default waits ([`waits_for_all`], [`wait`]), unchanged. Not used
 /// while the title is held at its menu ([`holding_input`]).
 ///
 /// From upstream larp 15cdc7f (Logard0, "Add opt-in LARP_PIPELINE_WAIT_MS
@@ -790,11 +791,16 @@ fn wait_limits() -> Option<&'static super::safewait::Limits> {
     LIMITS
         .get_or_init(|| {
             let var = |name: &str| std::env::var(name).ok();
+            let wine = crate::host::on_wine();
             let limits = super::safewait::Limits::parse(
                 var("LARP_PIPELINE_WAIT_MS").as_deref(),
                 var("LARP_PIPELINE_WAIT_MAX_PENDING").as_deref(),
                 var("LARP_PIPELINE_WAIT_HOLD_FRAMES").as_deref(),
+                wine,
             );
+            if limits.is_none() && wine {
+                tracing::info!("pipelines: LARP_PIPELINE_WAIT_MS=0: no per-frame wait budget (draws wait in full)");
+            }
             if let Some(l) = &limits {
                 tracing::info!(
                     budget_ms = l.budget.as_millis() as u64,
@@ -802,7 +808,8 @@ fn wait_limits() -> Option<&'static super::safewait::Limits> {
                     hold_frames = l.hold_frames,
                     quiet_run = super::safewait::QUIET_RUN,
                     busy_pipelines = super::safewait::BUSY_PIPELINES,
-                    "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS); draws \
+                    "pipelines: graphics pipelines use a per-frame wait budget (LARP_PIPELINE_WAIT_MS; 8 ms by default \
+                     under Wine, 0 turns it off); draws \
                      whose pipeline is not made within it are skipped, except one-time passes, pixel shaders that \
                      write UAVs, bursts of more than max_pending pipelines not made in a frame or queued, and \
                      hold_frames frames after the world's start, a load, a burst or quiet_run frames in a row with \
@@ -2257,7 +2264,7 @@ mod tests {
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {
-        let budget = |raw| super::super::safewait::Limits::parse(raw, None, None).map(|l| l.budget);
+        let budget = |raw| super::super::safewait::Limits::parse(raw, None, None, false).map(|l| l.budget);
         assert_eq!(budget(None), None);
         assert_eq!(budget(Some("")), None);
         assert_eq!(budget(Some("0")), None);

@@ -47,10 +47,6 @@ Opt-in switches:
 - `LARP_MOUSE=1` (the default on Windows): keyboard and mouse through Raw
   Input (then `LARP_CONTROLS` as in `v1.2.0`), with `controls.ini` in the
   data dir (`LARP_CONTROLS_INI` names another file).
-- `LARP_PIPELINE_WAIT_MS=<n>`: wait at most n ms per frame for graphics
-  pipelines (pop-in instead of a stall); one-time passes are never skipped
-  (`LARP_PIPELINE_WAIT_MAX_PENDING`, `LARP_PIPELINE_WAIT_HOLD_FRAMES`). It
-  replaces `v1.2.0`'s budgeted wait of the same name.
 - `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
   driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
   Wine/Proton only; ignored on Windows.
@@ -93,6 +89,11 @@ each of those off):
   larger pool for the title's frame job graph (38.5 KB per context).
 - `LARP_VEH_FREELIST_GUARD`, `LARP_VEH_REALLOC_FREE`: guards for the title's
   vehicle buffer pool lists, behind the pool's lock (`LARP_VEH_LOCK`).
+- `LARP_PIPELINE_WAIT_MS=<n>` (8 by default under Wine; off on Windows
+  unless set): wait at most n ms per frame for graphics pipelines (pop-in
+  instead of a stall); one-time passes are never skipped
+  (`LARP_PIPELINE_WAIT_MAX_PENDING`, `LARP_PIPELINE_WAIT_HOLD_FRAMES`). It
+  replaces `v1.2.0`'s budgeted wait of the same name.
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.
