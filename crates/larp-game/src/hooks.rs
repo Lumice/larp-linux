@@ -1164,6 +1164,68 @@ pub struct VehFreeList {
     pub record_count: usize,
 }
 
+/// The race that breaks [`VehFreeList`]'s lists, and its fix (`apps/larp`
+/// `vehlock.rs`, `LARP_VEH_LOCK`).
+///
+/// `sub_140BC0380(owner, size, record)` grows a record's two buffers, one
+/// after the other: it reads the buffer's size with no lock held, and if
+/// it is too small calls the free (`sub_140BC04D0` / `sub_140BC05B0`) and
+/// then the alloc (`sub_140BC0530` / `sub_140BC0670`), each of which takes
+/// the pool's lock (title+0x76B8E70) for itself. The alloc zeroes the size
+/// word and links the owner node in again without asking whether it is
+/// still linked. Two job threads that grow the same record at once can run
+/// A free, B free (nothing: the size word is 0), A alloc, B alloc: the
+/// owner node is linked twice, the free list gets a loop, a later walk of
+/// it never ends and the title's watchdog ends the process (runs
+/// play-20261205-154606 and play-20261206-183355). Holding the pool's lock
+/// across the whole function makes the check and the grow one step. The
+/// lock is the title's recursive one: the frees and allocs inside take it
+/// again as before. Its tail call `sub_140BC0750` takes the same lock
+/// around every call it makes, and the rest of the function only reads,
+/// so nothing new runs under it and no other lock is taken under it.
+///
+/// `sub_140AD52D0(index) -> bool` (the free's "is this a free-block
+/// node"): an index at or above the first free-block node that is neither
+/// the head nor the sentinel. 0xFFFF, the link of a node in neither list,
+/// passes, so a free that meets one merges with a node far past the
+/// table. With `jbe` in place of the head's `je`, every index from the
+/// head up is refused (the sentinel is the head + 1, the last node). This
+/// hardens lists that are already broken; it does not repair them.
+///
+/// After mythical - larp 94fe1ed / 38dc0ce, from VIctory-xmem pull request
+/// 466 (GPL-3.0-or-later); the offsets were read again from this build.
+#[derive(Debug, Clone, Copy)]
+pub struct VehLock {
+    /// `sub_140BC0380(owner, size, record) -> u64`; its only caller is at
+    /// title+0x82CD41.
+    pub slot_ensure: Function,
+    /// Offsets in the image of the pool's lock token and of the title's
+    /// recursive lock's take and give (the same functions as
+    /// [`StreamPager`]'s `lock_fn` and `unlock_fn`), each `(token)`.
+    pub lock: usize,
+    pub lock_fn: usize,
+    pub unlock_fn: usize,
+    /// Offset in the image of `cmp [head], cx; je +0Ah` (`66 39 0D disp32
+    /// 74 0A`) in `sub_140AD52D0`, and of the head's index (a u16, the
+    /// same as [`VehFreeList`]'s `head`).
+    pub is_free_head_cmp: usize,
+    pub head: usize,
+}
+
+impl VehLock {
+    /// The nine bytes of `cmp [head], cx; je +0Ah` at
+    /// [`Self::is_free_head_cmp`], and the same with `jbe`; `None` if the
+    /// head is out of a 32-bit displacement's reach.
+    pub fn is_free_patch(&self) -> Option<([u8; 9], [u8; 9])> {
+        let disp = i32::try_from(self.head as i64 - (self.is_free_head_cmp as i64 + 7)).ok()?;
+        let mut old = [0x66, 0x39, 0x0D, 0, 0, 0, 0, 0x74, 0x0A];
+        old[3..7].copy_from_slice(&disp.to_le_bytes());
+        let mut new = old;
+        new[7] = 0x76;
+        Some((old, new))
+    }
+}
+
 /// The audio mixer's lock leak, and the title's mode without an audio
 /// output (`apps/larp` `hooks.rs` `audio_mix_unlock`).
 ///
@@ -1346,6 +1408,7 @@ pub struct Hooks {
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
     pub veh_free_list: Option<VehFreeList>,
+    pub veh_lock: Option<VehLock>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub first_person: Option<FirstPerson>,
     pub job_pool: Option<JobPool>,
@@ -2058,6 +2121,16 @@ const HOOKS: &[Hooks] = &[Hooks {
         records: 0x908_EFF0,
         record_count: 0x908_F040,
     }),
+    veh_lock: Some(VehLock {
+        // push rsi, rdi, rbp, rbx; sub rsp, 28h.
+        slot_ensure: Function { rva: 0xBC_0380, entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28], rip_relative: &[] },
+        lock: 0x76B_8E70,
+        lock_fn: 0x4B40,
+        unlock_fn: 0x4D9_DAB0,
+        // sub_140AD52D0 + 0xB.
+        is_free_head_cmp: 0xAD_52DB,
+        head: 0x908_F030,
+    }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
         line_play: Function { rva: 0x1AA_9BB0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
@@ -2148,5 +2221,32 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    /// The vehicle pool's lock is the one its free list's writers take,
+    /// and `is_free_node`'s patch only turns the head's `je` into `jbe`.
+    #[test]
+    fn the_vehicle_pool_lock_and_its_is_free_patch() {
+        let h = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93").expect("the build");
+        let l = h.veh_lock.expect("the build's entry");
+        let v = h.veh_free_list.expect("the pool's entry");
+        let p = h.stream_pager.expect("the pager's entry");
+        assert_eq!(l.head, v.head);
+        assert_eq!(l.lock, 0x76B_8E70);
+        assert_eq!((l.lock_fn, l.unlock_fn), (p.lock_fn, p.unlock_fn));
+        // Four pushes and the frame: whole instructions, no RIP-relative
+        // operand.
+        assert_eq!(l.slot_ensure.entry, &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28]);
+        assert!(l.slot_ensure.rip_relative.is_empty());
+        let (old, new) = l.is_free_patch().expect("in reach");
+        // cmp [rip+0x085B9D4E], cx (title+0xAD52E2 + 0x085B9D4E = the
+        // head); je +0Ah, then jbe +0Ah.
+        assert_eq!(old, [0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x74, 0x0A]);
+        assert_eq!(new, [0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x76, 0x0A]);
+        let disp = i32::from_le_bytes(old[3..7].try_into().unwrap()) as i64;
+        assert_eq!(l.is_free_head_cmp as i64 + 7 + disp, l.head as i64);
+        // Out of reach: no patch.
+        let far = VehLock { head: l.is_free_head_cmp + (1 << 32), ..l };
+        assert_eq!(far.is_free_patch(), None);
     }
 }

@@ -51,6 +51,12 @@
 //! the free-first rule it stays sound. That race is not seen in a run yet:
 //! the guard's "still linked" line is what would show it.
 //!
+//! `vehlock.rs` (`LARP_VEH_LOCK`, on by default) closes the race itself:
+//! `sub_140BC0380` runs whole under the pool's lock, so the model's grows
+//! never interleave (`grows_under_the_lock_keep_the_lists_sound` below).
+//! The guard stays, opt-in, as the check that it worked and a backstop
+//! for any other path; its walks run inside that lock as before.
+//!
 //! Every writer of the lists holds the title lock (title+0x76B8E70) and so
 //! do the callers of all three functions, so the walk made here reads the
 //! lists as the title's own will. With neither switch on nothing is placed.
@@ -1138,6 +1144,57 @@ mod tests {
         for seed in 0..200 {
             let end = run(seed, true, true, false);
             assert!(matches!(end, End::Sound), "seed {seed}: {end:?}");
+        }
+    }
+
+    /// Two threads grow owner node `o` with `sub_140BC0380`'s three
+    /// steps each: the unlocked size check, the free (if too small), the
+    /// alloc (if too small). Unlocked, the six steps interleave at random;
+    /// `locked` (`vehlock.rs`), one thread's three run together. Between
+    /// rounds a random owner is freed, so the pool keeps changing. `true`
+    /// while the lists stay sound and no node is linked twice.
+    fn grows(seed: u64, locked: bool) -> bool {
+        let mut m = Model::new(8, 4000);
+        let mut r = Rand(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for _ in 0..300 {
+            let o = r.next(16) as u16;
+            let wants = [1 + r.next(199) as u32, 1 + r.next(199) as u32];
+            let (mut step, mut grow) = ([0usize; 2], [false; 2]);
+            while step != [3, 3] {
+                let t = match (locked, step) {
+                    (true, [s, _]) if s < 3 => 0,
+                    (true, _) => 1,
+                    (false, [3, _]) => 1,
+                    (false, [_, 3]) => 0,
+                    (false, _) => r.next(2) as usize,
+                };
+                let ok = match step[t] {
+                    0 => {
+                        grow[t] = m.nodes[usize::from(o)].size < wants[t];
+                        true
+                    }
+                    1 if grow[t] => m.free(o).is_some(),
+                    2 if grow[t] => m.alloc(o, wants[t]).is_some(),
+                    _ => true,
+                };
+                step[t] += 1;
+                if !ok || !m.sound() || !m.check(|p| named_twice(p, |n| n.addr_next)).is_empty() {
+                    return false;
+                }
+            }
+            if r.next(3) == 0 && m.free(r.next(16) as u16).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn grows_under_the_lock_keep_the_lists_sound() {
+        let broken = (0..200).filter(|&seed| !grows(seed, false)).count();
+        assert!(broken > 50, "{broken} of 200 unlocked runs broke");
+        for seed in 0..200 {
+            assert!(grows(seed, true), "seed {seed}: a locked run broke");
         }
     }
 
