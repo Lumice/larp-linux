@@ -2689,6 +2689,9 @@ pub(crate) struct HostList {
     /// signature, pipeline, target, viewport, scissor and topology
     /// ([`HostList::pass_state_left`]).
     pass_state: std::sync::atomic::AtomicBool,
+    /// The list's last recorded command, for the render passes a barrier
+    /// ends (`crate::drawcount::Mark`; the counters only).
+    pub(crate) pass_mark: std::sync::atomic::AtomicU8,
     /// How often the last use of a texture the list names changed
     /// ([`HostList::uses_key`]), and how often to one that writes it
     /// ([`HostList::texture_writes`]).
@@ -7119,6 +7122,7 @@ impl Host {
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
                 twins: Mutex::default(),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
+                pass_mark: std::sync::atomic::AtomicU8::new(0),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 prelude,
@@ -11157,6 +11161,8 @@ impl HostList {
         leases[side] = Some(lease);
         if side == LEASE_LIST {
             self.dirty.store(true, Ordering::Relaxed);
+            // A list opened anew has no render pass open.
+            self.pass_mark.store(0, Ordering::Relaxed);
         }
         Ok(())
     }

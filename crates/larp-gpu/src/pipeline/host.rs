@@ -1247,6 +1247,7 @@ fn root_signature(
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
 ) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
+    use windows::core::Interface;
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
     } else {
@@ -1284,6 +1285,157 @@ fn root_signature(
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        Ok((device.CreateRootSignature(0, bytes)?, bytes.to_vec()))
+        let made = || device.CreateRootSignature::<ID3D12RootSignature>(0, bytes);
+        let root = if rootsig_cache() {
+            let mut cache = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = cache.get_or_insert_with(RootCache::default);
+            cache.for_device(device.as_raw() as usize);
+            cache.get_or_make(bytes, made)?
+        } else {
+            ROOTS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            made()?
+        };
+        Ok((root, bytes.to_vec()))
+    }
+}
+
+/// `LARP_ROOTSIG_CACHE` (off): host pipelines whose root signatures
+/// serialize to the same bytes share one `ID3D12RootSignature` (the first
+/// one made from them), as the D3D12 runtime on Windows does, in place of
+/// one each. A list then switches the root signature (and vkd3d-proton
+/// sends every root argument again, `d3d12_command_list_set_root_signature`)
+/// only where the layout changes, not at every pipeline change.
+///
+/// Safe for the pipelines and the caches: a root signature is immutable;
+/// vkd3d-proton's pipeline takes a reference of its own on the root
+/// signature it is made with (`d3d12_pipeline_state_create`), every
+/// `HostPipeline` holds one (`HostPipeline::root`) and the lists keep it
+/// (`HostList::keep`), and the cache keeps one for the process, so none is
+/// freed while anything uses it. vkd3d-proton keys its pipeline cache and
+/// a `CachedPSO`'s check by the root signature's `pso_compatibility_hash`,
+/// a hash of the serialized bytes, not by the object, and larp's own blob
+/// names hash the bytes too (`super::blobs::name`): the same bytes give the
+/// same keys, so no cached pipeline is made again.
+pub(crate) fn rootsig_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::perf1::parse_switch(std::env::var("LARP_ROOTSIG_CACHE").ok().as_deref(), false);
+        tracing::info!(
+            "host root signatures: {} (LARP_ROOTSIG_CACHE={})",
+            if on { "one per serialized layout, shared by its pipelines" } else { "one per host pipeline" },
+            if on { "on" } else { "off" }
+        );
+        on
+    })
+}
+
+/// The shared root signatures by their serialized bytes
+/// (`LARP_ROOTSIG_CACHE`).
+static ROOTS: std::sync::Mutex<Option<RootCache<ID3D12RootSignature>>> = std::sync::Mutex::new(None);
+
+/// Root signatures made with the cache off (one per host pipeline).
+static ROOTS_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Objects by the bytes they were made from: one made per distinct bytes,
+/// the rest reused.
+pub(crate) struct RootCache<T> {
+    by_bytes: std::collections::HashMap<Vec<u8>, T>,
+    /// The device the objects belong to (a raw pointer, 0 for none yet).
+    device: usize,
+    made: u64,
+    reused: u64,
+}
+
+impl<T> Default for RootCache<T> {
+    fn default() -> Self {
+        Self { by_bytes: std::collections::HashMap::new(), device: 0, made: 0, reused: 0 }
+    }
+}
+
+impl<T: Clone> RootCache<T> {
+    /// The objects are for `device`: those of another device go.
+    pub(crate) fn for_device(&mut self, device: usize) {
+        if self.device != device {
+            if self.device != 0 {
+                tracing::warn!("host root signatures: the device changed; the shared ones made before go");
+            }
+            self.by_bytes.clear();
+            self.device = device;
+        }
+    }
+
+    /// The object made from `bytes`: the one made before, or `make`'s
+    /// (kept, unless it failed).
+    pub(crate) fn get_or_make<E>(&mut self, bytes: &[u8], make: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        if let Some(made) = self.by_bytes.get(bytes) {
+            self.reused += 1;
+            return Ok(made.clone());
+        }
+        let made = make()?;
+        self.made += 1;
+        self.by_bytes.insert(bytes.to_vec(), made.clone());
+        Ok(made)
+    }
+}
+
+/// The root signatures' part of the `perf4` line (`crate::drawcount`):
+/// whether they are shared, how many were made and how many reused, so far.
+pub(crate) fn rootsig_cache_text() -> String {
+    if rootsig_cache() {
+        let cache = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (made, reused) = cache.as_ref().map_or((0, 0), |c| (c.made, c.reused));
+        format!("root signatures so far: rootsig_cache=on rootsigs_made={made} rootsigs_reused={reused}")
+    } else {
+        let made = ROOTS_MADE.load(std::sync::atomic::Ordering::Relaxed);
+        format!("root signatures so far: rootsig_cache=off rootsigs_made={made} rootsigs_reused=0")
+    }
+}
+
+#[cfg(test)]
+mod root_cache_tests {
+    use super::RootCache;
+    use std::sync::Arc;
+
+    #[test]
+    fn same_bytes_same_object_other_bytes_another() {
+        let mut cache = RootCache::<Arc<u32>>::default();
+        cache.for_device(1);
+        let mut made = 0u32;
+        let make = |made: &mut u32| -> Result<Arc<u32>, ()> {
+            *made += 1;
+            Ok(Arc::new(*made))
+        };
+        let a1 = cache.get_or_make(b"layout a", || make(&mut made)).unwrap();
+        let a2 = cache.get_or_make(b"layout a", || make(&mut made)).unwrap();
+        let b = cache.get_or_make(b"layout b", || make(&mut made)).unwrap();
+        assert!(Arc::ptr_eq(&a1, &a2), "the same bytes give the same object");
+        assert!(!Arc::ptr_eq(&a1, &b), "other bytes give another object");
+        assert_eq!(made, 2);
+        assert_eq!((cache.made, cache.reused), (2, 1));
+        // The cache holds its own reference: nothing it handed out is freed
+        // when the pipelines' references go.
+        drop((a1, a2));
+        assert_eq!(Arc::strong_count(cache.by_bytes.get(b"layout a".as_slice()).unwrap()), 1);
+        let a3 = cache.get_or_make(b"layout a", || make(&mut made)).unwrap();
+        assert_eq!(*a3, 1);
+    }
+
+    #[test]
+    fn a_failed_make_is_not_kept() {
+        let mut cache = RootCache::<Arc<u32>>::default();
+        assert!(cache.get_or_make(b"x", || Err::<Arc<u32>, _>("refused")).is_err());
+        let x = cache.get_or_make(b"x", || Ok::<_, &str>(Arc::new(7))).unwrap();
+        assert_eq!(*x, 7);
+        assert_eq!((cache.made, cache.reused), (1, 0));
+    }
+
+    #[test]
+    fn another_device_empties_it() {
+        let mut cache = RootCache::<Arc<u32>>::default();
+        cache.for_device(1);
+        let a = cache.get_or_make(b"a", || Ok::<_, ()>(Arc::new(1))).unwrap();
+        cache.for_device(2);
+        let b = cache.get_or_make(b"a", || Ok::<_, ()>(Arc::new(2))).unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
     }
 }

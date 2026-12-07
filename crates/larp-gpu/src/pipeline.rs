@@ -654,6 +654,11 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
 }
 
+/// The root signatures' part of the `perf4` line (`host::rootsig_cache_text`).
+pub(crate) fn rootsig_cache_text() -> String {
+    host::rootsig_cache_text()
+}
+
 /// Host pipelines queued and not made yet.
 pub(crate) fn making() -> u64 {
     make::waiting()

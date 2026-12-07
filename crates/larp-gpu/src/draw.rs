@@ -486,6 +486,9 @@ pub(crate) struct State {
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
     /// The state's `perf2` counts not yet added to the totals.
     perf2: crate::perf2::Local,
+    /// The state's `perf4` counts (`crate::drawcount`) not yet added to the
+    /// totals.
+    counts: crate::drawcount::Local,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -1954,6 +1957,9 @@ struct Had {
 #[derive(Default)]
 struct Sent {
     had: [Vec<Had>; 2],
+    /// Arguments sent since the state last took them
+    /// (`crate::drawcount::Local::sent`): tables, views, blocks of constants.
+    counts: [u64; 3],
 }
 
 impl Sent {
@@ -1994,6 +2000,7 @@ impl Sent {
         }
         (had.kind, had.value) = (kind as u8, value);
         add(if table { N::RootTables } else { N::RootViews }, 1);
+        self.counts[usize::from(!table)] += 1;
         let l = &list.list;
         // SAFETY: the caller's.
         unsafe {
@@ -2028,6 +2035,7 @@ impl Sent {
         had.words.clear();
         had.words.extend_from_slice(values);
         add(N::RootConstants, 1);
+        self.counts[2] += 1;
         let (l, count) = (&list.list, values.len() as u32);
         // SAFETY: the caller's.
         unsafe {
@@ -2056,6 +2064,15 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
 }
 
 impl State {
+    /// A direct draw of kind `c` recorded into `list`, counted
+    /// (`crate::drawcount`).
+    #[inline]
+    fn counted_draw(&mut self, list: &HostList, c: crate::drawcount::C) {
+        self.counts.add(c, 1);
+        self.counts.sent(&mut self.sent.counts);
+        crate::drawcount::command_recorded(list, true);
+    }
+
     pub(crate) fn reset(&mut self, pipeline: This) {
         self.clear();
         self.pipeline = pipeline as usize;
@@ -2103,7 +2120,7 @@ impl State {
             views,
             host_pipeline,
             host_roots,
-            sent: _,
+            sent,
             host_heaps,
             heap_tables,
             dynamic,
@@ -2126,6 +2143,7 @@ impl State {
             input_index,
             input_copies,
             perf2,
+            counts,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2196,6 +2214,8 @@ impl State {
         *input_index = None;
         input_copies.reuse();
         perf2.flush();
+        counts.sent(&mut sent.counts);
+        counts.flush();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3054,6 +3074,10 @@ impl State {
             }
             self.host_roots[usize::from(compute)] = root;
             self.sent.begin(compute);
+            self.counts.add(
+                if compute { crate::drawcount::C::RootsCompute } else { crate::drawcount::C::RootsGraphics },
+                1,
+            );
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
@@ -3061,6 +3085,10 @@ impl State {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
+            self.counts.add(
+                if compute { crate::drawcount::C::PipelinesCompute } else { crate::drawcount::C::PipelinesGraphics },
+                1,
+            );
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.
             list.keep(&p.pso);
@@ -4023,6 +4051,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        self.counts.add(crate::drawcount::C::Dispatches, 1);
+        self.counts.sent(&mut self.sent.counts);
+        crate::drawcount::command_recorded(list, false);
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -4842,6 +4873,9 @@ impl State {
                     #[cfg(feature = "diagnostics")]
                     self.note_views(list, false, None);
                     DRAWN.fetch_add(1, Ordering::Relaxed);
+                    self.counts.mesh(x);
+                    self.counts.sent(&mut self.sent.counts);
+                    crate::drawcount::command_recorded(list, true);
                     true
                 }
                 Err(_) => false,
@@ -6335,6 +6369,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
             DRAWN.fetch_add(1, Ordering::Relaxed);
+            self.counted_draw(list, crate::drawcount::C::Draws);
         }
         self.queried(list, ran);
         if !ran {
@@ -6623,6 +6658,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
             DRAWN.fetch_add(1, Ordering::Relaxed);
+            self.counted_draw(list, crate::drawcount::C::IndexedDraws);
         }
         self.queried(list, ran);
         if !ran {
@@ -6857,6 +6893,22 @@ impl State {
             DISPATCHED.fetch_add(1, Ordering::Relaxed);
         } else {
             DRAWN.fetch_add(1, Ordering::Relaxed);
+        }
+        {
+            use crate::drawcount::C;
+            match kind {
+                MESH => {
+                    if counter.is_some() {
+                        self.counts.add(C::IndirectMeshCounted, 1);
+                    }
+                    self.counts.add(C::IndirectMeshMax, u64::from(max));
+                    self.counts.add(C::IndirectMesh, 1);
+                }
+                DISPATCH => self.counts.add(C::IndirectDispatches, 1),
+                _ => self.counts.add(C::IndirectDraws, 1),
+            }
+            self.counts.sent(&mut self.sent.counts);
+            crate::drawcount::command_recorded(list, kind != DISPATCH);
         }
         true
     }

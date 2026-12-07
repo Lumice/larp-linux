@@ -606,6 +606,9 @@ pub(crate) fn line(frames: f64) {
     // The queues' held parts, the present's passes, the copy queue's classes
     // (`crate::perf3`).
     crate::perf3::line(frames);
+    // The barriers, draws and binds of the mesh-cost question
+    // (`crate::drawcount`).
+    crate::drawcount::line(frames);
 }
 
 #[cfg(test)]

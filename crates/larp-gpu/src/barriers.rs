@@ -979,6 +979,8 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     #[cfg(feature = "diagnostics")]
     crate::passes::by(wait.site());
     record(&list.list7, &[wait.global()], &[]);
+    crate::drawcount::barrier(crate::drawcount::B::OwnWaits, 1);
+    crate::drawcount::barrier_recorded(list, true);
 }
 
 /// One `Barrier` call of the global barriers `globals` and the texture
@@ -1053,6 +1055,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             record(&list.list7, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
+            title_counted(list, read);
+        } else {
+            crate::drawcount::barrier(crate::drawcount::B::TitleCalls, 1);
         }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| t.0) {
             list.twin_in(&read.copies[*at], twin, *sub);
@@ -1063,6 +1068,23 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.twins.clear();
         read.orders_indirect
     })
+}
+
+/// A title call that recorded `read` into `list`, counted
+/// (`crate::drawcount`).
+fn title_counted(list: &HostList, read: &Read) {
+    use crate::drawcount::{B, barrier};
+    if !crate::perf1::counters() {
+        return;
+    }
+    barrier(B::TitleCalls, 1);
+    barrier(B::TitleRecorded, 1);
+    barrier(B::TitleGlobals, read.kept.len() as u64);
+    barrier(B::TitleTextures, read.textures.len() as u64);
+    const COMPUTE: u32 = SYNC_ALL | SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING;
+    barrier(B::TitleAfterCompute, u64::from(read.kept.iter().any(|g| g.sync[0] & COMPUTE != 0)));
+    barrier(B::TitleBeforeIndirect, u64::from(read.orders_indirect));
+    crate::drawcount::barrier_recorded(list, false);
 }
 
 /// A legacy transition of the title's (`ResourceBarrier`) of title texture
@@ -1093,6 +1115,8 @@ pub(crate) fn sync_wait(list: &HostList) {
     record(&list.list7, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);
+    crate::drawcount::barrier(crate::drawcount::B::FullWaits, 1);
+    crate::drawcount::barrier_recorded(list, false);
 }
 
 /// The title's wait for earlier work as [`sync_wait`] records it, into

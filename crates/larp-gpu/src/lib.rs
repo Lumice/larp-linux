@@ -74,6 +74,7 @@ mod copystat;
 pub mod descriptor;
 pub mod device;
 mod draw;
+mod drawcount;
 mod perf_flags;
 mod perf1;
 mod perf2;
