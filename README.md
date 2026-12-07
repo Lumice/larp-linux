@@ -117,7 +117,8 @@ each of those off):
 or where `LARP_OPTIONS_INI` points) holds the few options a release package
 ships: `preset` (`auto` picks `16gb`, `12gb` or `8gb` by the adapter's memory,
 or `deck` with `SteamDeck=1`; only `12gb` is tested), `resolution`,
-`frame_rate` and `display`. Each preset row gives a console, card and stream
+`frame_rate`, `input` (`auto`: keyboard + mouse and pads, the default on a
+desktop; `pad`: pads only, the default on a Steam Deck; `kbm`) and `display`. Each preset row gives a console, card and stream
 budgets, an upscaler mode and a frame cap. The environment, the command line
 and the F10 menu go first; the title's options it gives can still be changed
 in F10. `larp options --print` says what a run would choose on this host

@@ -6,6 +6,7 @@
 //! preset = auto        ; auto | 16gb | 12gb | 8gb | deck
 //! resolution = auto    ; auto | 1440p | 2160p | 1080p | 720p
 //! frame_rate = auto    ; auto (the preset's) | 30 | 40 | 60
+//! input = auto         ; auto (keyboard+mouse and pads) | pad | kbm
 //! display = borderless ; borderless | windowed
 //! wayland = 0          ; read by the Linux launcher, not here
 //! ```
@@ -150,7 +151,7 @@ pub struct Options {
     pub frame_rate: Option<u32>,
     /// `true` borderless, `false` windowed.
     pub borderless: Option<bool>,
-    /// The `input` line: `auto`, `pad` or `kbm` (read, not used yet).
+    /// The `input` line; `None`: the default (`auto`, `pad` on a Deck).
     pub input: Option<Input>,
 }
 
@@ -329,6 +330,33 @@ pub fn resolve(o: &Options, host: &Host) -> Plan {
             None => "F10's (the preset sets none)".to_owned(),
         },
     });
+
+    // Input: `auto` is keyboard + mouse and pads (LARP_MOUSE=1, which is
+    // off under Wine by itself), `pad` the pads alone (the input path as
+    // before the keyboard + mouse port), `kbm` keyboard + mouse first with
+    // its prompts. A Deck's default is `pad`.
+    let (input, why) = match o.input {
+        Some(i) => (i, "larp-options.ini"),
+        None if host.deck => (Input::Pad, "default on a Steam Deck"),
+        None => (Input::Auto, "default"),
+    };
+    let input_text = match input {
+        Input::Auto => {
+            env.push(("LARP_MOUSE", "1".to_owned()));
+            "auto: keyboard + mouse and pads (LARP_MOUSE=1)"
+        }
+        Input::Pad => {
+            env.push(("LARP_MOUSE", "0".to_owned()));
+            "pad: pads only (LARP_MOUSE=0)"
+        }
+        Input::Kbm => {
+            env.push(("LARP_MOUSE", "1".to_owned()));
+            env.push(("LARP_CONTROLS", "mnk".to_owned()));
+            env.push(("LARP_PROMPTS", "keys".to_owned()));
+            "kbm: keyboard + mouse, key prompts (LARP_MOUSE=1, LARP_CONTROLS=mnk, LARP_PROMPTS=keys; F10 changes the last two)"
+        }
+    };
+    choices.push(Choice { what: "input", text: format!("{input_text} ({why})") });
 
     let borderless = o.borderless.unwrap_or(true);
     if borderless {
@@ -642,6 +670,26 @@ mod tests {
         // 1440p on a Series S row is not taken (Series X only).
         let o = Options { resolution: Some(Resolution::P1440), ..Options::default() };
         assert_eq!(env_of(&resolve(&o, &host(Some(8192), false, true)), "LARP_NATIVE_1440P"), None);
+    }
+
+    #[test]
+    fn input_maps_to_the_mouse_controls_and_prompts_switches() {
+        let with = |input: Option<Input>, deck: bool, wine: bool| {
+            let p = resolve(&Options { input, ..Options::default() }, &host(Some(12_227), deck, wine));
+            (env_of(&p, "LARP_MOUSE").map(str::to_owned), env_of(&p, "LARP_CONTROLS").map(str::to_owned), env_of(&p, "LARP_PROMPTS").map(str::to_owned))
+        };
+        let s = |v: &str| Some(v.to_owned());
+        for wine in [false, true] {
+            // Desktop default: auto, keyboard + mouse and pads (D6).
+            assert_eq!(with(None, false, wine), (s("1"), None, None), "wine {wine}");
+            assert_eq!(with(Some(Input::Auto), false, wine), (s("1"), None, None));
+            // A Deck's default: pads.
+            assert_eq!(with(None, true, wine), (s("0"), None, None), "deck, wine {wine}");
+            // The file wins on a Deck too.
+            assert_eq!(with(Some(Input::Auto), true, wine), (s("1"), None, None));
+            assert_eq!(with(Some(Input::Pad), false, wine), (s("0"), None, None));
+            assert_eq!(with(Some(Input::Kbm), false, wine), (s("1"), s("mnk"), s("keys")));
+        }
     }
 
     #[test]
