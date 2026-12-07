@@ -54,7 +54,6 @@ Opt-in switches:
 - `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
   driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
   Wine/Proton only; ignored on Windows.
-- `LARP_JOBPOOL_SCALE=<n>`: a larger pool for the title's frame job graph.
 - `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
   its wave64 retry; see the defaults below.
 - `LARP_DLSS_MASK=1`: hand the title's reactive mask to DLSS.
@@ -92,6 +91,8 @@ each of those off):
   1.6 to 3.2) while the in-game gamma is at its default. F10 Gamma still
   wins.
 - `LARP_SWAP_AT_WINDOW`: the swap chain is made at the window's size.
+- `LARP_JOBPOOL_SCALE` (default 4; `0` or `1`: the title's own size): a
+  larger pool for the title's frame job graph (38.5 KB per context).
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
   `LARP_NIS_HDR_GAIN` (default 4) bounds NIS in HDR.
 - `LARP_XMA_TABLES`: XMA samples to 16 bits without a C library call.

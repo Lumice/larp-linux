@@ -262,7 +262,7 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mapmouse::install(image.base()) };
     // The frame task graph's batch contexts: their count at boot and in use every 5 s
-    // (LARP_JOBPOOL_LOG, on unless 0), opt-in more of them (LARP_JOBPOOL_SCALE).
+    // (LARP_JOBPOOL_LOG, on unless 0), and 4x as many (LARP_JOBPOOL_SCALE, 4 unless set; 0 or 1: the title's).
     crate::jobpool::install(&hash, image.base());
     // On unless LARP_VEH_LOCK=0: the vehicle buffer pool's grow under the pool's lock (its race links a
     // node twice and hangs the title), and its is_free_node refusing link 0xFFFF.

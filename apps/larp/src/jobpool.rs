@@ -13,10 +13,11 @@
 //!   the count the title's pool-size lookup gives the pool and whether its
 //!   config has an entry; every 5 s, the contexts in use and the peak seen
 //!   since the last line (sampled every 2 ms, so a lower bound).
-//! - `LARP_JOBPOOL_SCALE=<n>` (2 to 64; unset or 1: as the title has it):
-//!   the pool is made with n times the count the lookup gives, at most
-//!   [`MAX_COUNT`]. Each context is 38.5 KB (0x9660 bytes), made once at
-//!   boot and kept.
+//! - `LARP_JOBPOOL_SCALE=<n>` (2 to 64; unset: [`DEFAULT_SCALE`], 4; `1`,
+//!   `0`, `off` or empty: as the title has it): the pool is made with n
+//!   times the count the lookup gives, at most [`MAX_COUNT`]. Each context
+//!   is 38.5 KB (0x9660 bytes), made once at boot and kept. The default of
+//!   4 is what our play setup ran with after a run whose pool ran out.
 //!
 //! The lookup (`sub_1450CEF40`) is the title's for every pool's size (1,326
 //! calls) and its entry is a short `jz`, so it is not detoured: the pool's
@@ -34,6 +35,8 @@ const ELEMENT_BYTES: u64 = 0x9660;
 const MAX_COUNT: u32 = 4096;
 /// The largest scale taken.
 const MAX_SCALE: u32 = 64;
+/// The scale when `LARP_JOBPOOL_SCALE` is unset.
+const DEFAULT_SCALE: u32 = 4;
 /// How often the in-use count is read, and how often a line is written.
 const SAMPLE_EVERY: Duration = Duration::from_millis(2);
 const LINE_EVERY: Duration = Duration::from_secs(5);
@@ -48,16 +51,20 @@ fn log_on(value: Option<&str>) -> bool {
     value.is_none_or(|v| v.trim() == "1")
 }
 
-/// The scale `LARP_JOBPOOL_SCALE` asks for: `Ok(None)` when unset, empty
-/// or 1 (the title's count), `Ok(Some(n))` for 2 to [`MAX_SCALE`] (more is
-/// taken as [`MAX_SCALE`]), `Err` for anything else (then unchanged).
+/// The scale `LARP_JOBPOOL_SCALE` asks for: [`DEFAULT_SCALE`] when unset,
+/// `Ok(None)` (the title's count) for empty, `0`, `1`, `off`, `false` or
+/// `no`, `Ok(Some(n))` for 2 to [`MAX_SCALE`] (more is taken as
+/// [`MAX_SCALE`]), `Err` for anything else (then unchanged).
 fn parse_scale(value: Option<&str>) -> Result<Option<u32>, String> {
-    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Ok(None);
+    let Some(v) = value.map(str::trim) else {
+        return Ok(Some(DEFAULT_SCALE));
     };
+    if matches!(v.to_ascii_lowercase().as_str(), "" | "off" | "false" | "no") {
+        return Ok(None);
+    }
     match v.parse::<u32>() {
-        Ok(0) | Err(_) => Err(format!("LARP_JOBPOOL_SCALE={v} is not a whole number from 1 to {MAX_SCALE}")),
-        Ok(1) => Ok(None),
+        Err(_) => Err(format!("LARP_JOBPOOL_SCALE={v} is not a whole number from 0 to {MAX_SCALE}")),
+        Ok(0 | 1) => Ok(None),
         Ok(n) => Ok(Some(n.min(MAX_SCALE))),
     }
 }
@@ -285,13 +292,19 @@ mod tests {
 
     #[test]
     fn scale_parses() {
-        assert_eq!(parse_scale(None), Ok(None));
+        // Unset: the default scale, 4.
+        assert_eq!(parse_scale(None), Ok(Some(DEFAULT_SCALE)));
+        assert_eq!(DEFAULT_SCALE, 4);
+        // 0, 1 and the off words: the title's own count.
         assert_eq!(parse_scale(Some("")), Ok(None));
+        assert_eq!(parse_scale(Some("0")), Ok(None));
+        assert_eq!(parse_scale(Some("0 ")), Ok(None));
         assert_eq!(parse_scale(Some("1")), Ok(None));
+        assert_eq!(parse_scale(Some("off")), Ok(None));
         assert_eq!(parse_scale(Some("4")), Ok(Some(4)));
         assert_eq!(parse_scale(Some(" 8 ")), Ok(Some(8)));
         assert_eq!(parse_scale(Some("1000")), Ok(Some(MAX_SCALE)));
-        assert!(parse_scale(Some("0")).is_err());
+        assert!(parse_scale(Some("on")).is_err());
         assert!(parse_scale(Some("-2")).is_err());
         assert!(parse_scale(Some("2.5")).is_err());
     }
