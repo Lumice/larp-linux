@@ -486,3 +486,41 @@ pub(crate) fn report(frames: f64) {
         text(&since(&SEEN, frames))
     );
 }
+
+#[cfg(test)]
+mod perf2_tests {
+    use super::*;
+
+    /// Correctness note 1 of the review: `crate::draw`'s `Built::at` keeps
+    /// an entry's place plus one in a `u16`. A layout's runs are counted by
+    /// bytes (at most 255 each, three runs; a persistent table's two bytes
+    /// a run, at most 1,275 in all) and an entry's index is 10 bits, so a
+    /// list never has 65,535 entries. Random transient layouts: the entries
+    /// stay under 3 x 255 and every index under 1,024 and under the count.
+    #[test]
+    fn a_layouts_entries_fit_built_at() {
+        const _: () = assert!(2 * 255 + 2 * 255 + 255 < u16::MAX as usize);
+        let mut seed = 0x6A09_E667_F3BC_C909u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut out = Vec::new();
+        for _ in 0..3_000 {
+            let mut layout = vec![0u8; 24 + 4 * 3 * 255];
+            for b in layout.iter_mut() {
+                *b = next() as u8;
+            }
+            let count = (next() % 70_000) as u16;
+            layout[8..10].copy_from_slice(&count.to_le_bytes());
+            out.clear();
+            let n = entries(Described::Transient(layout.as_ptr() as u64), &mut out);
+            assert_eq!(n, Some(u32::from(count)));
+            assert!(out.len() <= 3 * 255);
+            assert!(out.iter().all(|e| e & INDEX < 1024 && e & INDEX < u32::from(count)));
+            assert_eq!(out.len(), out.len() as u16 as usize);
+        }
+    }
+}

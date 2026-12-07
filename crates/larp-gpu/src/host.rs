@@ -690,6 +690,96 @@ mod copy_runs_tests {
 }
 
 #[cfg(test)]
+mod perf2_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn host_step(id: usize, ran: &Arc<Mutex<Vec<usize>>>) -> Step {
+        let ran = ran.clone();
+        Step::Host(Box::new(move || ran.lock().unwrap().push(id)))
+    }
+
+    /// Correctness note 2 of the review: `run_deferred` held the list's
+    /// `deferred` lock across its step loop. With the steps taken out
+    /// ([`StepsOut`]): the lock is free while they run, each step stays at
+    /// its address (`PLANNED` keys), they run in order, and they are back
+    /// in their place afterwards, ahead of a step pushed while they were
+    /// out; also when a step panics.
+    #[test]
+    fn steps_run_with_the_lock_free_and_come_back_in_place() {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let deferred = Mutex::new(Deferred::default());
+        {
+            let mut d = deferred.lock().unwrap();
+            for id in 0..20 {
+                d.copies.push(host_step(id, &ran));
+            }
+        }
+        let before: Vec<usize> = deferred.lock().unwrap().copies.iter().map(|s| s as *const Step as usize).collect();
+        {
+            let steps = StepsOut::take(&deferred);
+            let at: Vec<usize> = steps.iter().map(|s| s as *const Step as usize).collect();
+            assert_eq!(at, before, "the steps moved");
+            for step in steps.iter() {
+                // The lock is free: a step's work may ask the list under it.
+                let mut d = deferred.try_lock().expect("the deferred lock is held during the steps");
+                assert!(d.copies.is_empty());
+                if let Step::Host(work) = step {
+                    work();
+                }
+                // A step pushed meanwhile (one only).
+                if ran.lock().unwrap().len() == 5 {
+                    d.copies.push(host_step(100, &ran));
+                }
+            }
+        }
+        assert_eq!(*ran.lock().unwrap(), (0..20).collect::<Vec<_>>());
+        let d = deferred.lock().unwrap();
+        let after: Vec<usize> = d.copies.iter().take(20).map(|s| s as *const Step as usize).collect();
+        assert_eq!(after, before, "the steps are not back in place");
+        assert_eq!(d.copies.len(), 21);
+        ran.lock().unwrap().clear();
+        for step in &d.copies {
+            if let Step::Host(work) = step {
+                work();
+            }
+        }
+        let mut order: Vec<usize> = (0..20).collect();
+        order.push(100);
+        assert_eq!(*ran.lock().unwrap(), order);
+        drop(d);
+
+        // A step that panics: the steps are back all the same.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let steps = StepsOut::take(&deferred);
+            for (i, _) in steps.iter().enumerate() {
+                if i == 3 {
+                    panic!("a step panics");
+                }
+            }
+        }));
+        assert!(result.is_err());
+        assert_eq!(deferred.lock().unwrap_or_else(|e| e.into_inner()).copies.len(), 21);
+    }
+
+    #[test]
+    fn put_back_keeps_the_order() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..2_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let (a, b) = ((seed % 17) as usize, (seed >> 32) as usize % 5);
+            let taken: Vec<usize> = (0..a).collect();
+            let mut now: Vec<usize> = (100..100 + b).collect();
+            put_back(&mut now, taken.clone());
+            let want: Vec<usize> = taken.into_iter().chain(100..100 + b).collect();
+            assert_eq!(now, want);
+        }
+    }
+}
+
+#[cfg(test)]
 mod perf1_tests {
     use super::*;
 
@@ -12355,7 +12445,13 @@ impl HostList {
         crate::passrec::submitted(self);
         self.card_declared.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.card_closed.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        for step in &self.deferred().copies {
+        // The steps are taken out of the list's `deferred` for the loop and
+        // put back after it ([`StepsOut`]): its lock is not held while the
+        // steps run (a step's work that asked the list for anything under
+        // that lock would wait on itself), and the steps stay where they lie
+        // (`PLANNED` knows them by address).
+        let steps = StepsOut::take(&self.deferred);
+        for step in steps.iter() {
             // The profiler's zone of the step, by kind (fine zones).
             let _zone = if larp_tracy::fine() {
                 use larp_tracy::location as at;
@@ -12550,6 +12646,41 @@ impl HostList {
             PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         }
     }
+}
+
+/// A list's steps (`Deferred::copies`) taken out of its `deferred` while
+/// [`HostList::run_deferred`] runs them, with no lock held; put back when
+/// this is dropped (also when a step panics), ahead of any step pushed
+/// meanwhile. Taking the vector moves only its pointer: the steps stay at
+/// their addresses.
+struct StepsOut<'a> {
+    deferred: &'a Mutex<Deferred>,
+    steps: Vec<Step>,
+}
+
+impl<'a> StepsOut<'a> {
+    fn take(deferred: &'a Mutex<Deferred>) -> Self {
+        let steps = std::mem::take(&mut deferred.lock().unwrap_or_else(|e| e.into_inner()).copies);
+        StepsOut { deferred, steps }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, Step> {
+        self.steps.iter()
+    }
+}
+
+impl Drop for StepsOut<'_> {
+    fn drop(&mut self) {
+        let mut deferred = self.deferred.lock().unwrap_or_else(|e| e.into_inner());
+        put_back(&mut deferred.copies, std::mem::take(&mut self.steps));
+    }
+}
+
+/// `taken` back in `now`'s place, ahead of what `now` holds (pushed while
+/// it was out).
+fn put_back<T>(now: &mut Vec<T>, taken: Vec<T>) {
+    let meanwhile = std::mem::replace(now, taken);
+    now.extend(meanwhile);
 }
 
 /// A submission's refreshes of host copies run on several threads, a copy
