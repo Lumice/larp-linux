@@ -44,15 +44,16 @@ Opt-in switches:
   retail build it checks by hash; off when `LARP_RESOLUTION` is set).
 - `LARP_LOAD_DLLS` / `LARP_MODS_DIR`: load mod DLLs before the title's main
   thread starts (`LARP_MODS_TITLE_PATH` changes the title path they are told).
-- `LARP_MOUSE=1`: keyboard and mouse through Raw Input (then `LARP_CONTROLS`
-  as in `v1.2.0`), with `controls.ini` in the data dir (`LARP_CONTROLS_INI`
-  names another file).
+- `LARP_MOUSE=1` (the default on Windows): keyboard and mouse through Raw
+  Input (then `LARP_CONTROLS` as in `v1.2.0`), with `controls.ini` in the
+  data dir (`LARP_CONTROLS_INI` names another file).
 - `LARP_PIPELINE_WAIT_MS=<n>`: wait at most n ms per frame for graphics
   pipelines (pop-in instead of a stall); one-time passes are never skipped
   (`LARP_PIPELINE_WAIT_MAX_PENDING`, `LARP_PIPELINE_WAIT_HOLD_FRAMES`). It
   replaces `v1.2.0`'s budgeted wait of the same name.
 - `LARP_PREWARM_ALL=1`: create the listed large pipelines at start-up so the
   driver caches them (`LARP_PREWARM_MIN_KB`, `LARP_PREWARM_NV_LIMIT_MB`).
+  Wine/Proton only; ignored on Windows.
 - `LARP_JOBPOOL_SCALE=<n>`: a larger pool for the title's frame job graph.
 - `LARP_WATER_FIX=1`: the water mosaic fix (Darner's, as in `v1.2.0`) and
   its wave64 retry; see the defaults below.
@@ -66,6 +67,18 @@ Opt-in switches:
 - `LARP_FAST_TLS=1`: thread locals under the layer's own TLS keys.
 - `LARP_PERF1_FEED_GRAPHICS=1`, `LARP_PERF1_SUBMIT=1`: copies of small
   submissions on the graphics queue, and hashed range grouping.
+- `LARP_PERF2_RECORD=1`: a table entry a list's build finds anew has its
+  record read once, not three times. Unit-tested only; not yet tried in game.
+- `LARP_PERF2_NODIV=1`: a view heap's descriptor index by a shift, not a
+  64-bit division. Unit-tested only; not yet tried in game.
+- `LARP_PERF2_INPUTS=1`: the vertex buffers' recording visits only the slots
+  the pipeline reads, not all 32. Unit-tested only; not yet tried in game.
+- `LARP_PERF3_MERGE=1` (or `all`): held parts whose memory waits are already
+  met go to the card with the part before them as one host submission (`1`
+  does not merge into a part that ends at a write a value wait names; `all`
+  does). Unit-tested only; not yet tried in game.
+- `LARP_PERF3_BUFFERS3=1`: three swap-chain back buffers, not two
+  (Streamline's own count still wins). Not yet tried in game.
 - `LARP_PIPELINE_LOG=1`, `LARP_VOICE_LOG=1`: logs of pipelines made after
   start-up, and of voice streams.
 - `LARP_CORPUS_WAVE=32`: offline shader corpus A/B as for a 32-lane host.
@@ -73,8 +86,9 @@ Opt-in switches:
 Defaults that differ from `v1.2.0`, and new switches that are on (`0` turns
 each of those off):
 
-- Keyboard and mouse are off unless `LARP_MOUSE=1`; DualSense HID is off
-  unless `LARP_DUALSENSE` is set.
+- Under Wine, keyboard and mouse are off unless `LARP_MOUSE=1`, and DualSense
+  HID is off unless `LARP_DUALSENSE` is set; on Windows both are on, as in
+  `v1.2.0`.
 - The water mosaic fix and its wave64 retry, on in `v1.2.0`, are off unless
   `LARP_WATER_FIX=1`; unset, the shader translation is as before them.
 - `LARP_DLSS_SANITIZE`: DLSS colour input clamped as FidelityFX clamps it;
@@ -84,15 +98,37 @@ each of those off):
   residency is capped at 4000 pipelines and 768 MB of blobs.
 - Logs: a memory line every 30 s (`LARP_MEM_LOG`, with a walk of the memory
   map: `LARP_MEM_WALK`), a line per frame longer than 100 ms
-  (`LARP_HITCH_LOG_MS`), the job pool (`LARP_JOBPOOL_LOG`), submission
-  counters every 5 s (`LARP_PERF1_COUNTERS`), and every thread's stack at
-  3 s and 25 s of a stall (`LARP_STALL_DUMP_S`, `LARP_STALL_DUMP2_S`,
-  `LARP_STALL_DUMP_GAP_S`, `LARP_STALL_DUMP_MAX`).
+  (`LARP_HITCH_LOG_MS`), the job pool (`LARP_JOBPOOL_LOG`), submission,
+  draw (`perf2`) and queue (`perf3`) counters every 5 s
+  (`LARP_PERF1_COUNTERS`), and every thread's stack at 3 s and 25 s of a
+  stall (`LARP_STALL_DUMP_S`, `LARP_STALL_DUMP2_S`, `LARP_STALL_DUMP_GAP_S`,
+  `LARP_STALL_DUMP_MAX`).
 
 It can be cross-built on Linux for `x86_64-pc-windows-gnu` with mingw-w64
 (`cargo build --release -p larp --target x86_64-pc-windows-gnu`, with `DXC`
 pointing at a `dxc` build). Link libstdc++ and libgcc statically, or put the
-MinGW runtime DLLs beside `larp.exe`.
+MinGW runtime DLLs beside `larp.exe`. The release profile uses fat LTO with
+one codegen unit (as Darner builds) where `v1.2.0` used thin LTO, so a release
+build takes longer.
+
+### Windows users
+
+This line is made and tested for Proton and Wine on Linux; nobody has run it
+on Windows yet. On Windows, keyboard and mouse and the PlayStation pads' HID
+mode are on by default, as in `v1.2.0` (under Wine they stay off unless
+`LARP_MOUSE=1` and `LARP_DUALSENSE` are set). Prefer an MSVC build of this
+branch (`cargo build --release -p larp` on Windows, with the Windows SDK's
+`dxc`) and keep upstream's `D3D12\` folder beside `larp.exe`. The MinGW-built
+`larp.exe` made for Proton cannot use the Agility SDK in `D3D12\`: it runs on
+Windows' own Direct3D 12, which must support enhanced barriers, so use
+Windows 11 with a current driver (Windows 10 is not expected to work), and it
+behaves like upstream's `LARP_AGILITY=0`. Switches meant for Linux:
+`LARP_PREWARM_ALL` (ignored on Windows), `LARP_FAST_TLS` (leave it off with an
+MSVC build), and `LARP_KEEP_DRAWN_MAX` / `LARP_KEEP_DRAWN_MB` (their default
+caps apply only under Wine; on Windows there is no cap unless you set one).
+`LARP_PERF1_FEED_GRAPHICS` has not run on any native driver. The extra log
+lines can be turned off with `LARP_PERF1_COUNTERS=0`, `LARP_MEM_LOG=0` and
+`LARP_JOBPOOL_LOG=0`; under Windows the memory line's labels assume Wine.
 
 Licensed under **GPL-3.0-or-later**, as larp and VIctory are. See
 [LICENSE](LICENSE).
