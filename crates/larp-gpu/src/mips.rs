@@ -159,9 +159,14 @@
 //! the target less the reserve: `free >= use + reserve - target`, so that
 //! what is in use and not free space fits under the target with the
 //! reserve, which the next textures take. With the use past the target
-//! from other pools that asks for more free space than the reserve, down
-//! to nothing kept: a heap all of whose textures went is given back to the
-//! system by the allocator. The measure is the heaps' free space and not
+//! from other pools, that asks for more free space than dropping can give,
+//! and the store went down to nothing kept at every frame (a long play run:
+//! the use 1.0 to 1.4 GB past the target for two hours, kept textures made
+//! and uploaded again each frame). So the ask is capped at the reserve
+//! (`crate::cardmem` `Figures::trim_asked`; `LARP_TRIM_CAP=0` restores the
+//! whole overshoot): the heaps are held at the reserve's free space and
+//! the rest stays kept. A heap all of whose textures went is given back to
+//! the system by the allocator. The measure is the heaps' free space and not
 //! the system's figure alone, because a dropped texture's piece goes back
 //! to its heap and the heap stays while a texture is in it: the memory in
 //! use does not fall at once, and dropping while it is above a limit
@@ -1602,6 +1607,56 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// The names dropped last ([`Dropped`]).
+    dropped: Dropped,
+}
+
+/// How many of the last dropped names [`Dropped`] remembers: at the long
+/// play run's worst churn (270,000 drops a minute) about half a minute of
+/// drops, at its usual (30,000) about four minutes. 12-byte names: a few MB.
+const DROPPED_REMEMBERED: usize = 1 << 17;
+
+/// The names of the last [`DROPPED_REMEMBERED`] kept textures dropped, to
+/// tell a texture made again after its drop from one made the first time
+/// (`crate::cardmem::MADE_AGAIN`). A name found is forgotten (counted once
+/// per drop).
+#[derive(Default)]
+struct Dropped {
+    /// By name, the number of its last drop.
+    at: HashMap<Name, u64>,
+    /// The drops in order, oldest first (a name taken since is still here
+    /// until it is the oldest).
+    order: VecDeque<(u64, Name)>,
+    count: u64,
+}
+
+impl Dropped {
+    fn push(&mut self, name: Name) {
+        self.count += 1;
+        self.at.insert(name, self.count);
+        self.order.push_back((self.count, name));
+        while self.order.len() > DROPPED_REMEMBERED {
+            let Some((count, old)) = self.order.pop_front() else { break };
+            if self.at.get(&old) == Some(&count) {
+                self.at.remove(&old);
+            }
+        }
+    }
+
+    /// Whether `name` was among the last drops (then forgotten).
+    fn take(&mut self, name: Name) -> bool {
+        self.at.remove(&name).is_some()
+    }
+}
+
+/// Drops kept textures with `drop` (their bytes; none: nothing kept) until
+/// `free` is `asked`: whether it got there.
+fn make_free(mut free: u64, asked: u64, mut drop: impl FnMut() -> Option<u64>) -> bool {
+    while free < asked {
+        let Some(bytes) = drop() else { return false };
+        free += bytes;
+    }
+    true
 }
 
 impl Store {
@@ -1611,6 +1666,10 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            crate::cardmem::add(crate::cardmem::NOT_FOUND, 1);
+            if self.dropped.take(name) {
+                crate::cardmem::add(crate::cardmem::MADE_AGAIN, 1);
+            }
             return None;
         };
         if s.key != *key {
@@ -1619,16 +1678,19 @@ impl Store {
                 format!("{name:?} (texinfo {texinfo:#x}) asked for with description {key:x?}; the store's is of {other:x?}")
             });
             add(NOT_FOUND, 1);
+            crate::cardmem::add(crate::cardmem::NOT_FOUND, 1);
             return None;
         }
         if s.hosted.unmade() {
             add(NOT_FOUND, 1);
+            crate::cardmem::add(crate::cardmem::NOT_FOUND, 1);
             return None;
         }
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(FROM_KEPT, 1);
+            crate::cardmem::add(crate::cardmem::KEPT_FOUND, 1);
         } else {
             add(FROM_SHOWN, 1);
         }
@@ -1703,15 +1765,14 @@ impl Store {
         self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
+        let asked = f.trim_asked(crate::cardmem::trim_capped());
         if asked == 0 {
             return;
         }
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
-        let mut free = heaps.saturating_sub(taken) + going;
-        while free < asked {
-            let Some(bytes) = self.drop_oldest(frame) else { break };
-            free += bytes;
+        let free = heaps.saturating_sub(taken) + going;
+        if !make_free(free, asked, || self.drop_oldest(frame)) {
+            crate::cardmem::add(crate::cardmem::TRIM_SHORT, 1);
         }
     }
 
@@ -1729,6 +1790,7 @@ impl Store {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+        self.dropped.push(name);
         self.going.push_back((crate::host::started(), frame, s.bytes));
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
@@ -1758,6 +1820,80 @@ fn kept_cap() -> Option<u64> {
 fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     let mb: u64 = value?.trim().parse().ok()?;
     Some(mb.min(1 << 20) << 20)
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::{DROPPED_REMEMBERED, Dropped, Name, make_free};
+
+    const MB: u64 = 1 << 20;
+
+    fn name(i: u32) -> Name {
+        Name { path: i, index: 7, first: 0 }
+    }
+
+    /// Over the target with less free space in the heaps than the ask: the
+    /// old ask empties the store, the capped one (the reserve, which the free
+    /// space already meets) drops nothing.
+    #[test]
+    fn over_the_target_the_capped_ask_keeps_the_store() {
+        let f = crate::cardmem::Figures { budget: 8704 * MB, system: 10000 * MB, used: 9460 * MB };
+        let free = 800 * MB; // the long run's heaps: 0.6-1.5 GB free
+        let mut kept: Vec<u64> = vec![2 * MB; 180]; // 360 MB kept
+        let reached = make_free(free, f.trim_asked(true), || kept.pop());
+        assert!(reached);
+        assert_eq!(kept.len(), 180);
+        let reached = make_free(free, f.trim_asked(false), || kept.pop());
+        assert!(!reached);
+        assert!(kept.is_empty());
+    }
+
+    /// With less free space than the reserve, the capped ask drops only
+    /// until the reserve is free.
+    #[test]
+    fn under_the_reserve_the_capped_ask_drops_to_it() {
+        let f = crate::cardmem::Figures { budget: 8704 * MB, system: 10000 * MB, used: 9460 * MB };
+        let mut kept: Vec<u64> = vec![2 * MB; 180];
+        assert!(make_free(500 * MB, f.trim_asked(true), || kept.pop()));
+        assert_eq!(kept.len(), 180 - 22); // 500 + 22 * 2 = 544
+    }
+
+    #[test]
+    fn a_dropped_name_found_again_counts_once() {
+        let mut d = Dropped::default();
+        d.push(name(1));
+        d.push(name(2));
+        assert!(d.take(name(1)));
+        assert!(!d.take(name(1)));
+        assert!(!d.take(name(3)));
+        // Dropped twice, then taken: once.
+        d.push(name(2));
+        assert!(d.take(name(2)));
+        assert!(!d.take(name(2)));
+    }
+
+    #[test]
+    fn the_dropped_names_are_bounded_oldest_forgotten_first() {
+        let mut d = Dropped::default();
+        let n = DROPPED_REMEMBERED as u32;
+        for i in 0..n + 10 {
+            d.push(name(i));
+        }
+        assert_eq!(d.order.len(), DROPPED_REMEMBERED);
+        assert_eq!(d.at.len(), DROPPED_REMEMBERED);
+        assert!(!d.take(name(9)));
+        assert!(d.take(name(10)));
+        assert!(d.take(name(n + 9)));
+        // A name dropped again stays remembered past its first drop's turn.
+        let mut d = Dropped::default();
+        d.push(name(0));
+        for i in 1..n {
+            d.push(name(i));
+        }
+        d.push(name(0));
+        d.push(name(n));
+        assert!(d.take(name(0)));
+    }
 }
 
 #[cfg(test)]
@@ -2742,7 +2878,7 @@ pub(crate) fn line(frames: f64) {
                         "; the host textures' heaps: {} MB, {} MB of them free ({} MB asked free by the budget now)",
                         heaps >> 20,
                         heaps.saturating_sub(taken) >> 20,
-                        (f.used + f.reserve()).saturating_sub(f.target()) >> 20
+                        f.trim_asked(crate::cardmem::trim_capped()) >> 20
                     )
                 });
                 format!(
