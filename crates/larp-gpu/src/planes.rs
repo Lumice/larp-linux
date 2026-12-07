@@ -443,30 +443,33 @@ pub(crate) fn record(
     true
 }
 
-/// `LARP_SWAP_AT_WINDOW=1` (or `true`, `on`, `yes`): the swap chain's
-/// buffers have the size of the window's client area (in its monitor's
-/// pixels) instead of that of the title's largest plane, and every plane
-/// is scaled once, straight into them ([`record`]). Without it a Series S
-/// picture of 1920x1080 is stretched into a 3840x2160 back buffer (the
-/// size of its interface plane) and the system then shrinks that to a
-/// 2560x1440 window: two resamples. Read once.
+/// `LARP_SWAP_AT_WINDOW` (on by default; `0`, `off`, `false` or `no` turns
+/// it off): the swap chain's buffers have the size of the window's client
+/// area (in its monitor's pixels) instead of that of the title's largest
+/// plane, and every plane is scaled once, straight into them ([`record`]).
+/// Without it a Series S picture of 1920x1080 is stretched into a 3840x2160
+/// back buffer (the size of its interface plane) and the system then
+/// shrinks that to a 2560x1440 window: two resamples. Read once.
 pub(crate) fn swap_at_window() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = switch_on(std::env::var("LARP_SWAP_AT_WINDOW").ok().as_deref());
+        let on = switch_on_by_default(std::env::var("LARP_SWAP_AT_WINDOW").ok().as_deref());
         if on {
             tracing::info!(
-                "present: the swap chain follows the window's size (LARP_SWAP_AT_WINDOW); the title's planes are \
-                 scaled once into it"
+                "present: the swap chain follows the window's size (LARP_SWAP_AT_WINDOW, on by default; 0 turns it \
+                 off); the title's planes are scaled once into it"
             );
+        } else {
+            tracing::info!("present: LARP_SWAP_AT_WINDOW=0: the swap chain has the title's largest plane's size");
         }
         on
     })
 }
 
-/// A switch variable's value: `1`, `true`, `on` or `yes` (any case) is on.
-fn switch_on(value: Option<&str>) -> bool {
-    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "on" | "yes"))
+/// A switch that is on by default: unset or any value but `0`, `off`,
+/// `false`, `no` or an empty one (any case) is on.
+fn switch_on_by_default(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("" | "0" | "off" | "false" | "no"))
 }
 
 /// The largest side a swap chain's buffer may have (D3D12's largest 2D
@@ -505,13 +508,16 @@ mod tests {
 
     #[test]
     fn switch_values() {
-        assert!(!switch_on(None));
-        assert!(!switch_on(Some("")));
-        assert!(!switch_on(Some("0")));
-        assert!(!switch_on(Some("off")));
-        assert!(switch_on(Some("1")));
-        assert!(switch_on(Some(" On ")));
-        assert!(switch_on(Some("TRUE")));
+        // On by default: unset is on, an off word turns it off.
+        assert!(switch_on_by_default(None));
+        assert!(!switch_on_by_default(Some("")));
+        assert!(!switch_on_by_default(Some("0")));
+        assert!(!switch_on_by_default(Some("0 ")));
+        assert!(!switch_on_by_default(Some("off")));
+        assert!(!switch_on_by_default(Some("No")));
+        assert!(switch_on_by_default(Some("1")));
+        assert!(switch_on_by_default(Some(" On ")));
+        assert!(switch_on_by_default(Some("TRUE")));
     }
 
     /// The pass's shader is compiled at run time (`D3DCompile`, the
