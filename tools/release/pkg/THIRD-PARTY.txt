@@ -7,7 +7,7 @@ larp-linux 1.2.3.1: third-party parts
 bin/larp.exe
   larp-linux, built from https://github.com/Lumice/larp-linux (tag
   larp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
-  (https://github.com/gamingwithhomie/larp), which is a fork of VIctory.
+  (https://github.com/larpcity/larp), which is a fork of VIctory.
   larp.exe contains, linked in:
   - Rust crates. Each crate's licence is in its own source. The list of
     crates and versions is Cargo.lock in the source code. Most are MIT or

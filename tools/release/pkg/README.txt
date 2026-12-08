@@ -4,7 +4,7 @@ larp-linux 1.2.3.1
 larp-linux runs the Xbox Series version of GTA VI on Linux through Proton.
 You must own the game. This package contains no game files.
 
-larp-linux is a build of larp (https://github.com/gamingwithhomie/larp) for
+larp-linux is a build of larp (https://github.com/larpcity/larp) for
 Proton on Linux. It adds fixes and defaults that were tested on Linux.
 Source code: https://github.com/Lumice/larp-linux (GPL-3.0-or-later).
 
@@ -19,7 +19,7 @@ Not tested: AMD and Intel graphics cards on Linux, and the Steam Deck. They
 can work, but nobody tried this package on them. Reports are welcome.
 
 Windows: this package is for Linux only. On Windows, use upstream larp's own
-release: https://github.com/gamingwithhomie/larp/releases
+release: https://github.com/larpcity/larp/releases
 
 
 What you need
@@ -131,8 +131,8 @@ Known problems
 
 1. In rare cases, the graphics card stops (a GPU hang). Then the game
    freezes or closes. Start it again.
-2. After a long session, textures can stutter. A fix is in progress.
-   Restart the game to stop it.
+2. After a long session, textures can stutter. This version reduces the
+   problem, but it can still happen. Restart the game to stop it.
 3. If the game does not start, read ~/.local/share/larp/play.log. Attach
    that file when you report a problem.
 
