@@ -43,6 +43,29 @@ const BYTE_OFFSET: D3D12_SRV_DIMENSION = D3D12_SRV_DIMENSION(12);
 /// ending at 0xFFFFFFC0 is taken, one ending at 0xFFFFFFF0 is not; see the module notes).
 const LIMIT: u64 = 0xFFFF_FFC0;
 
+/// Whether a view by element of `element`-byte elements ending at byte `end` is made null
+/// (upstream 59e8433): past [`LIMIT`], natively (not under Wine), on an AMD card only.
+fn nulls_past_limit(element: u64, end: u64, wine: bool, amd: bool) -> bool {
+    element > 0 && end > LIMIT && !wine && amd
+}
+
+#[cfg(test)]
+mod null_past_limit_tests {
+    use super::{LIMIT, nulls_past_limit};
+
+    /// Another vendor (NVIDIA) never has a view made null, natively or under Wine.
+    #[test]
+    fn only_a_native_amd_card_nulls_a_view_past_four_gib() {
+        for wine in [false, true] {
+            assert!(!nulls_past_limit(16, LIMIT + 16, wine, false));
+        }
+        assert!(nulls_past_limit(16, LIMIT + 16, false, true));
+        assert!(!nulls_past_limit(16, LIMIT + 16, true, true));
+        assert!(!nulls_past_limit(16, LIMIT, false, true));
+        assert!(!nulls_past_limit(0, LIMIT + 16, false, true));
+    }
+}
+
 /// `D3D12_SHADER_RESOURCE_VIEW_DESC` with its `D3D12_BUFFER_SRV_BYTE_OFFSET`.
 #[repr(C)]
 struct Desc {
@@ -137,7 +160,9 @@ pub(crate) fn srv(
         // SAFETY: the caller's view is a buffer's.
         let view = unsafe { desc.Anonymous.Buffer };
         let end = (view.FirstElement + u64::from(view.NumElements)).saturating_mul(element);
-        if element > 0 && end > LIMIT && !crate::host::on_wine() {
+        // Only on an AMD card (where it was found); another vendor's view is made as before.
+        let amd = crate::host::host_if_initialized().is_some_and(|h| h.is_amd());
+        if nulls_past_limit(element, end, crate::host::on_wine(), amd) {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
                 tracing::warn!(

@@ -76,17 +76,17 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
         hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then), whether AMD BVH atomic fences are active, and the
-        // switches whose default differs under Wine (`LARP_LOOP_EXIT`,
-        // `LARP_JOIN_EDGES`): their names in `SWITCHES` below see only what
-        // the environment says.
-        hash.update(&[
-            u8::from(larp_shader::emit::host_uses_wave32()),
-            u8::from(larp_shader::emit::bvh_fences_enabled()),
-            u8::from(larp_shader::emit::heap_first_lane_enabled()),
-            u8::from(larp_shader::emit::loop_exit()),
-            u8::from(larp_shader::emit::join_edges()),
-        ]);
+        // for them then), and the AMD forms whose default follows the host
+        // (BVH fences, first-lane heap indices, `LARP_LOOP_EXIT`,
+        // `LARP_JOIN_EDGES`, coherent views, the optimiser's apart indices):
+        // their names in `SWITCHES` below see only what the environment says.
+        hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
+        // The AMD forms (an AMD host's defaults or a set switch): bytes only where one is
+        // taken, so the keys of other hosts (NVIDIA) take none for them.
+        if let Some(amd) = larp_shader::emit::amd_translation_key() {
+            hash.update(b"amd forms");
+            hash.update(&amd);
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

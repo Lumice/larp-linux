@@ -124,6 +124,27 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
 pub use lower::{bvh_fences_enabled, heap_first_lane_enabled, host_uses_wave32, set_host_amd, set_host_max_wave};
+
+/// Whether the host device is an AMD card ([`set_host_amd`]): the translation's AMD forms
+/// (the shader cache keys on them only then).
+pub fn host_amd() -> bool {
+    lower::host_is_amd()
+}
+
+/// The AMD forms a translation takes on this host, for the shader cache's key: `None` on
+/// every other host (NVIDIA), so their keys take no bytes for them. Read once the host device
+/// is made.
+pub fn amd_translation_key() -> Option<[u8; 6]> {
+    let key = [
+        u8::from(host_amd()),
+        u8::from(bvh_fences_enabled()),
+        u8::from(heap_first_lane_enabled()),
+        u8::from(loop_exit()),
+        u8::from(join_edges()),
+        u8::from(lower::coherent_views_on()),
+    ];
+    key.iter().any(|&b| b != 0).then_some(key)
+}
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -195,14 +216,23 @@ fn on_wine() -> bool {
     })
 }
 
-/// A translator switch that is on by default on Windows and off under Wine (vkd3d-proton):
-/// `1` turns it on, `0` off, anything else (or unset) leaves the default.
-fn windows_switch(name: &str) -> bool {
-    match std::env::var(name).ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => !on_wine(),
-    }
+/// A translator switch that is on by default on an AMD card under Windows only (upstream had
+/// every Windows host; it was measured on an RX 7900 XT): off on other vendors (NVIDIA) and
+/// under Wine (vkd3d-proton). `1` turns it on, `0` off, anything else (or unset) leaves the
+/// default. The variable is read once (`asked`); the host's vendor at each call, as it is
+/// told when the host device is made ([`set_host_amd`]).
+fn amd_windows_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
+    let asked = *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    });
+    amd_windows_default(asked, lower::host_is_amd(), on_wine())
+}
+
+/// [`amd_windows_switch`]'s choice: as asked, else on only for an AMD host not under Wine.
+fn amd_windows_default(asked: Option<bool>, amd: bool, wine: bool) -> bool {
+    asked.unwrap_or(amd && !wine)
 }
 
 /// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
@@ -212,25 +242,26 @@ fn windows_switch(name: &str) -> bool {
 /// loop made AMD's compiler keep the values of the whole program live through its loops
 /// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
 /// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
-/// Windows (measured on an RX 7900 XT), off under Wine (never measured under vkd3d-proton);
-/// `0` / `1` say otherwise. Part of the translation: the shader cache keys on it
-/// ([`crate::SWITCHES`], and its value as this host takes it). Ported from cool_fox 6becc5fc2.
+/// an AMD card under Windows (measured on an RX 7900 XT), off on other vendors and under Wine
+/// (never measured under vkd3d-proton); `0` / `1` say otherwise. Part of the translation: the
+/// shader cache keys on it ([`crate::SWITCHES`], and its value as this host takes it). Ported
+/// from cool_fox 6becc5fc2.
 pub fn loop_exit() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| windows_switch("LARP_LOOP_EXIT"))
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_windows_switch(&ASKED, "LARP_LOOP_EXIT")
 }
 
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
 /// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
-/// Exact: no instruction moves. On by default on Windows (measured on an RX 7900 XT), off
-/// under Wine (never measured under vkd3d-proton); `0` / `1` say otherwise. Part of the
+/// Exact: no instruction moves. On by default on an AMD card under Windows (measured on an RX
+/// 7900 XT), off on other vendors and under Wine (never measured under vkd3d-proton); `0` / `1` say otherwise. Part of the
 /// translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as this host
 /// takes it). Ported from cool_fox 1e316adbe.
 pub fn join_edges() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| windows_switch("LARP_JOIN_EDGES"))
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_windows_switch(&ASKED, "LARP_JOIN_EDGES")
 }
 
 /// The clean-up passes that run over a translated program before it is
@@ -1564,5 +1595,62 @@ mod no_live_quads_tests {
                 assert_eq!(asked.key(amd).is_some(), takes_some, "{value:?} amd={amd}");
             }
         }
+    }
+}
+
+/// The AMD forms are taken on an AMD host only: on every other vendor (NVIDIA) the
+/// translation and its cache key stay as they were before the AMD fixes.
+#[cfg(test)]
+mod amd_only_tests {
+    use super::*;
+
+    fn unset(name: &str) -> bool {
+        std::env::var_os(name).is_none()
+    }
+
+    #[test]
+    fn the_amd_windows_switches_are_on_for_an_amd_card_under_windows_only() {
+        assert!(amd_windows_default(None, true, false));
+        assert!(!amd_windows_default(None, true, true));
+        assert!(!amd_windows_default(None, false, false));
+        assert!(!amd_windows_default(None, false, true));
+        // Asked: as asked, on every vendor.
+        assert!(amd_windows_default(Some(true), false, true));
+        assert!(!amd_windows_default(Some(false), true, false));
+    }
+
+    #[test]
+    fn another_vendor_takes_no_amd_form_and_no_key_bytes() {
+        let names = ["LARP_BVH_FENCES", "LARP_HEAP_FIRST_LANE", "LARP_LOOP_EXIT", "LARP_JOIN_EDGES", "LARP_COHERENT_VIEWS"];
+        if !names.iter().all(|n| unset(n)) {
+            return;
+        }
+        lower::with_host_amd(false, || {
+            assert!(!host_amd());
+            assert!(!bvh_fences_enabled());
+            assert!(!heap_first_lane_enabled());
+            assert!(!loop_exit());
+            assert!(!join_edges());
+            assert!(!lower::coherent_views_on());
+            assert_eq!(amd_translation_key(), None);
+        });
+    }
+
+    #[test]
+    fn an_amd_card_takes_its_forms_and_keys_on_them() {
+        let names = ["LARP_BVH_FENCES", "LARP_HEAP_FIRST_LANE", "LARP_LOOP_EXIT", "LARP_JOIN_EDGES", "LARP_COHERENT_VIEWS"];
+        if !names.iter().all(|n| unset(n)) {
+            return;
+        }
+        lower::with_host_amd(true, || {
+            let windows = !on_wine();
+            assert!(bvh_fences_enabled());
+            assert!(lower::coherent_views_on());
+            assert_eq!(heap_first_lane_enabled(), windows);
+            assert_eq!(loop_exit(), windows);
+            assert_eq!(join_edges(), windows);
+            let key = amd_translation_key().expect("an AMD host keys on its forms");
+            assert_eq!(key, [1, 1, u8::from(windows), u8::from(windows), u8::from(windows), 1]);
+        });
     }
 }

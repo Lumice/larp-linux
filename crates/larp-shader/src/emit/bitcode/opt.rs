@@ -994,7 +994,10 @@ impl Module {
         if self.blocks.is_empty() {
             return false;
         }
-        let mut index_kinds = self.heap_index_kinds();
+        // Only for an AMD host (amdxc64's crash; upstream 1759379 had every host): elsewhere
+        // no index has a kind, nothing is kept apart, and the merge is as it was.
+        let mut index_kinds =
+            if crate::emit::host_amd() { self.heap_index_kinds() } else { vec![0u8; self.insts.len()] };
         // Two values that index handles of different kinds stay two (see
         // `heap_index_kinds`); a merge makes the kept one index both kinds.
         let kinds_apart = |kinds: &[u8], i: u32, first: V| {
@@ -2055,6 +2058,10 @@ mod tests {
 
     #[test]
     fn indices_of_one_kind_still_merge_after_one_of_the_other_kind() {
+        crate::emit::lower::with_host_amd(true, indices_of_one_kind_merge_on_amd);
+    }
+
+    fn indices_of_one_kind_merge_on_amd() {
         // Uniform, then two non-uniform: the two non-uniform indices are one value, apart from
         // the uniform one (not one value each).
         let [u, n1, n2] = three_handle_indices([false, true, true]);
@@ -2071,11 +2078,25 @@ mod tests {
 
     #[test]
     fn the_index_of_a_non_uniform_heap_handle_is_kept_apart_from_an_equal_uniform_one() {
-        // A size query's handle and the loads' handle of one buffer (amdxc64 crash).
-        let (a, b) = handle_indices(false);
-        assert_ne!(a, b);
-        // Of one kind: merged as before.
-        let (a, b) = handle_indices(true);
-        assert_eq!(a, b);
+        crate::emit::lower::with_host_amd(true, || {
+            // A size query's handle and the loads' handle of one buffer (amdxc64 crash).
+            let (a, b) = handle_indices(false);
+            assert_ne!(a, b);
+            // Of one kind: merged as before.
+            let (a, b) = handle_indices(true);
+            assert_eq!(a, b);
+        });
+    }
+
+    /// On every other host (NVIDIA) the two indices merge as before the AMD fix: the
+    /// translation is unchanged there.
+    #[test]
+    fn on_another_vendor_the_two_indices_merge_as_before() {
+        crate::emit::lower::with_host_amd(false, || {
+            let (a, b) = handle_indices(false);
+            assert_eq!(a, b);
+            let [x, y, z] = three_handle_indices([false, true, true]);
+            assert!(x == y && y == z);
+        });
     }
 }

@@ -231,4 +231,15 @@ pub fn host_is_uma() -> bool {
     false
 }
 
+/// Whether the host device was made already and is an AMD card (never makes it).
+#[cfg(windows)]
+pub fn host_is_amd_if_ready() -> bool {
+    host::host_if_initialized().is_some_and(host::Host::is_amd)
+}
+
+#[cfg(not(windows))]
+pub fn host_is_amd_if_ready() -> bool {
+    false
+}
+
 pub mod hud_layout;

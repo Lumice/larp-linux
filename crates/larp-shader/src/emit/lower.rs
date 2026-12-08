@@ -2109,7 +2109,28 @@ pub fn set_host_amd(on: bool) {
 
 /// Whether [`set_host_amd`] said the host GPU is AMD.
 pub(super) fn host_is_amd() -> bool {
+    #[cfg(test)]
+    if let Some(amd) = TEST_HOST_AMD.get() {
+        return amd;
+    }
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`host_is_amd`] as given, whatever [`set_host_amd`] said
+    /// ([`with_host_amd`]).
+    static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` on this thread as on a host that is (`true`) or is not an AMD card: for tests of
+/// the AMD forms, without the process-wide [`set_host_amd`].
+#[cfg(test)]
+pub(crate) fn with_host_amd<R>(amd: bool, f: impl FnOnce() -> R) -> R {
+    let was = TEST_HOST_AMD.replace(Some(amd));
+    let r = f();
+    TEST_HOST_AMD.set(was);
+    r
 }
 
 /// `LARP_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD
@@ -2117,6 +2138,10 @@ pub(super) fn host_is_amd() -> bool {
 /// not, and pays for globally coherent UAVs for nothing). The variable is
 /// read once; the host is asked at each call (it is told when the device
 /// is made).
+pub(super) fn coherent_views_on() -> bool {
+    coherent_views_enabled()
+}
+
 fn coherent_views_enabled() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| match std::env::var("LARP_COHERENT_VIEWS").as_deref().map(str::trim) {
@@ -2135,7 +2160,7 @@ pub fn bvh_fences_enabled() -> bool {
     match std::env::var("LARP_BVH_FENCES").ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed),
+        _ => host_is_amd(),
     }
 }
 

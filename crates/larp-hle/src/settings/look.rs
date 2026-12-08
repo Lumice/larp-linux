@@ -126,6 +126,23 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
 ];
 
+/// Whether the menu shows option `key` on this host: AMD Anti-Lag 2 only on an AMD card
+/// (every other vendor's menu is as it was without it).
+fn shown_on(key: &str, amd: bool) -> bool {
+    key != "antilag2" || amd
+}
+
+#[cfg(test)]
+mod shown_on_tests {
+    #[test]
+    fn anti_lag_2_is_shown_on_amd_cards_only() {
+        assert!(!super::shown_on("antilag2", false));
+        assert!(super::shown_on("antilag2", true));
+        assert!(super::shown_on("reflex", false));
+        assert!(super::shown_on("reflex", true));
+    }
+}
+
 /// The untested options' tabs, by their keys.
 const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
 
@@ -194,7 +211,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                             }
                             let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
                             placed[o] = true;
-                            Some(Item::Opt(o))
+                            shown_on(k, larp_gpu::host_is_amd_if_ready()).then_some(Item::Opt(o))
                         })
                         .collect(),
                 })
