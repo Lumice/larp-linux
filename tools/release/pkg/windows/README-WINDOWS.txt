@@ -1,12 +1,13 @@
 EXPERIMENTAL AND UNTESTED: nobody has run this package on real Windows.
 
-larp-linux 1.2.3.1 for Windows (experimental)
-=============================================
+Warp 1.2.3.1 for Windows (experimental)
+=======================================
 
-larp-linux is a build of larp (https://github.com/larpcity/larp) that was
-made and tested for Linux with Proton. This zip puts the same larp.exe in a
-Windows folder, with a small setup and a start script. We cannot test it on
-Windows. It can fail to start, crash, or run worse than upstream larp.
+Warp is a fork of larp (https://github.com/larpcity/larp), GPL-3.0-or-later.
+It was made and tested for Linux with Proton. This zip puts the same
+larp.exe in a Windows folder, with a small setup and a start script. We
+cannot test it on Windows. It can fail to start, crash, or run worse than
+upstream larp.
 
 Upstream larp has Windows builds that its authors and users test on
 Windows. If you want a build that is known to work on Windows, use
@@ -16,10 +17,26 @@ You must own the game. This package contains no game files.
 Source code: https://github.com/Lumice/larp-linux (GPL-3.0-or-later).
 
 
+What is tested
+--------------
+
+Tested: Linux with an NVIDIA card (one RTX 5070 with 12 GB of video
+memory) and GE-Proton. Other NVIDIA cards with enough video memory should
+work on Linux.
+
+Untested, may not run: AMD cards and the Steam Deck. The Steam Deck is
+likely too weak for this game, even if it starts. Reports are welcome.
+
+Experimental and untested: Windows, so this whole package.
+
+Upstream larp makes separate test builds with fixes for AMD cards; Warp
+does not have those fixes.
+
+
 Report problems
 ---------------
 
-Report problems with this package at
+Report problems with Warp's Windows package at
 https://github.com/Lumice/larp-linux/issues
 Do not report them to upstream larp: upstream did not make this build.
 Say that you used the Windows package, and give your Windows version, your
@@ -42,7 +59,7 @@ First start
 -----------
 
 1. Extract the zip to a folder of your choice, for example
-   D:\Games\larp-linux. Do not use a folder under "Program Files": larp
+   D:\Games\Warp. Do not use a folder under "Program Files": Warp
    writes its cache, saves and logs into this folder.
 2. Double-click setup.bat. Windows can show a warning for files from the
    internet. Select "More info" and "Run anyway" only if you trust this
@@ -77,16 +94,16 @@ How this differs from Linux and from upstream
   (the bin\D3D12 folder in upstream's zip). This larp.exe cannot use the
   Agility SDK. It uses the Direct3D 12 of Windows itself, which must
   support "enhanced barriers". That needs Windows 11 and a current driver.
-  Without the Agility SDK, larp makes some buffer views a slower and less
+  Without the Agility SDK, Warp makes some buffer views a slower and less
   tested way (upstream's LARP_AGILITY=0 mode). This can cost stability.
-- Some settings are for Wine only. larp turns them off by itself on
+- Some settings are for Wine only. Warp turns them off by itself on
   Windows: the shader prewarm, the 8 ms pipeline wait, the drawn-pipeline
   limits and the sparse texture workaround.
 - On Windows, keyboard and mouse and the PlayStation pad's own mode are on,
   as in upstream larp.
-- larp-linux has defaults that upstream does not have (DLSS keeps the
-  game's TAA, PC monitor gamma, the swap chain at the window's size, a
-  bigger job pool, vehicle pool guards, the water fix, a texture trim fix).
+- Warp has defaults that upstream does not have (PC monitor gamma, the
+  swap chain at the window's size, a bigger job pool, vehicle pool guards,
+  the DLSS mask and colour clamp, a texture trim fix).
   They were tested only on Linux.
 - This package has no launchers for each pad type, and no NVIDIA shader
   heap step (see below). larp-options.ini holds the options.
@@ -106,7 +123,7 @@ run in a command prompt in this folder (no administrator needed):
 To set it, run upstream's command in a PowerShell that you opened as
 administrator (2048 for 12 GB cards and more, 1024 for 8 to 10 GB cards):
 
-     & "D:\Games\larp-linux\bin\larp.exe" nv-profile --mb 2048
+     & "D:\Games\Warp\bin\larp.exe" nv-profile --mb 2048
 
 Use your own folder in that command. Do this only if you understand it.
 
@@ -124,7 +141,7 @@ line to get its default.
   input       auto (keyboard and mouse, and pads), pad or kbm.
   display     borderless or windowed.
 
-In the game, F10 opens the larp menu. It has more settings, for example
+In the game, F10 opens the Warp menu. It has more settings, for example
 the upscaler (DLSS or FSR), frame generation and gamma. A choice that you
 make in F10 is used before larp-options.ini. F9 shows the performance panel.
 
@@ -160,7 +177,7 @@ Known problems
 --------------
 
 1. Not tested on Windows at all (see the top of this file).
-2. Windows 10 is not expected to work.
+2. It likely needs Windows 11: Windows 10 is not expected to work.
 3. In rare cases, the graphics card stops (a GPU hang). Then the game
    freezes or closes. Start it again.
 4. After a long session, textures can stutter. Restarting the game clears
@@ -170,8 +187,9 @@ Known problems
 Licence and credits
 -------------------
 
-larp-linux, larp and VIctory are free software under the GNU General Public
-License, version 3 or later. See LICENSE. THIRD-PARTY.txt lists the other
-parts and where they come from.
+Warp, larp and VIctory are free software under the GNU General Public
+License, version 3 or later. See LICENSE. Warp is a fork of larp
+(https://github.com/larpcity/larp), which is a fork of VIctory.
+THIRD-PARTY.txt lists the other parts and where they come from.
 
 Thanks to the larp and VIctory authors and contributors.

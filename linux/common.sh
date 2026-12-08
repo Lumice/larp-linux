@@ -106,7 +106,7 @@ larp_load_config() {
   export LARP_LINUX_CACHE
   export LARP_LINUX_DLSS_DIR="${LARP_LINUX_DLSS_DIR:-$LARP_LINUX_DATA/dlss}"
   export LARP_LINUX_FSR_DIR="${LARP_LINUX_FSR_DIR:-$LARP_LINUX_DATA/fsr}"
-  # larp-linux: setup.sh's SDL3 fetch and the optional shader-replace fetch.
+  # Warp: setup.sh's SDL3 fetch and the optional shader-replace fetch.
   export LARP_LINUX_SDL_DIR="${LARP_LINUX_SDL_DIR:-$LARP_LINUX_DATA/sdl3}"
   export LARP_LINUX_SHADER_REPLACE_DIR="${LARP_LINUX_SHADER_REPLACE_DIR:-$LARP_LINUX_DATA/shader-replace}"
   export LARP_LINUX_LOG="${LARP_LINUX_LOG:-$LARP_LINUX_DATA/play.log}"
@@ -241,7 +241,7 @@ larp_detect_gpu() {
   override="${override,,}"
   case "$override" in
     nvidia|amd|intel)
-      # larp-linux: intel too (FSR 3.1 path, untested).
+      # Warp: intel too (FSR 3.1 path, untested).
       printf '%s\n' "$override"
       return 0
       ;;
@@ -457,7 +457,7 @@ larp_reexec_in_nix() {
   exec nix develop "path:$(larp_url_encode_path "$flake_dir")" -c "$script_path" "$@"
 }
 
-# --- larp-linux release additions (Lumice/larp-linux, 2026-12-08) ---------
+# --- Warp release additions (Lumice/larp-linux, 2026-12-08) ---------
 # Everything below is ours, not upstream's: the Steam Deck check, the
 # larp-options.ini reader for the launcher's own keys, the Proton version
 # check, the plain-Proton fallback when umu-run is missing, and the hash
@@ -517,7 +517,7 @@ larp_proton_check() {
   elif [[ "$name" == *Experimental* || "$version" == *experimental* ]]; then
     printf 'ok: %s\n' "$name"
   else
-    printf 'unknown: %s (%s) is not a Proton larp-linux was tested with: GE-Proton11-16 or newer, or Proton Experimental, is recommended\n' "$name" "${version:-no version file}"
+    printf 'unknown: %s (%s) is not a Proton Warp was tested with: GE-Proton11-16 or newer, or Proton Experimental, is recommended\n' "$name" "${version:-no version file}"
   fi
 }
 

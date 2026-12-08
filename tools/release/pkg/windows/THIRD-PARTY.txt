@@ -1,12 +1,12 @@
-larp-linux 1.2.3.1 for Windows (experimental): third-party parts
-================================================================
+Warp 1.2.3.1 for Windows (experimental): third-party parts
+==========================================================
 
 1. In this package
 ------------------
 
 bin\larp.exe
-  larp-linux, built from https://github.com/Lumice/larp-linux (tag
-  larp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
+  Warp, built from https://github.com/Lumice/larp-linux (tag
+  warp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
   (https://github.com/larpcity/larp), which is a fork of VIctory. It is the
   same file as bin/larp.exe in the Linux package.
   larp.exe contains, linked in:
@@ -18,7 +18,7 @@ bin\larp.exe
     libgcc from GCC (GPL-3.0 with the GCC Runtime Library Exception).
 
 setup.ps1, setup.bat, play.bat, larp-options.ini
-  larp-linux, GPL-3.0-or-later. play.bat follows upstream larp's Windows
+  Warp, GPL-3.0-or-later. play.bat follows upstream larp's Windows
   launchers (docs/launchers in the source), GPL-3.0-or-later.
 
 The package contains no DLL from any other project, no game file and no
@@ -67,5 +67,5 @@ Upstream larp v1.2.3's replacement shaders (setup.bat -WithShaderReplace), to bi
   (the SHA-256 of every file with its path, sorted by path, then the
   SHA-256 of that list) and keeps the folder only when the result is:
   8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04  shader-replace\ (all files)
-  These shaders are made from the game's own shaders. larp-linux does not
+  These shaders are made from the game's own shaders. Warp does not
   ship them.

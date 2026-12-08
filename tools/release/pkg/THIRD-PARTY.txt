@@ -1,12 +1,12 @@
-larp-linux 1.2.3.1: third-party parts
-=====================================
+Warp 1.2.3.1: third-party parts
+===============================
 
 1. In this package
 ------------------
 
 bin/larp.exe
-  larp-linux, built from https://github.com/Lumice/larp-linux (tag
-  larp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
+  Warp, built from https://github.com/Lumice/larp-linux (tag
+  warp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
   (https://github.com/larpcity/larp), which is a fork of VIctory.
   larp.exe contains, linked in:
   - Rust crates. Each crate's licence is in its own source. The list of
@@ -19,7 +19,7 @@ bin/larp.exe
 linux/common.sh, linux/run.sh, linux/setup.sh, linux/config.example.env
   Upstream larp's Linux launcher (tag v1.2.3-linux.1), by gamingwithhomie,
   thomas oussoul, Pavan Rikhi, Bad3r and Oğuz Sivrikaya, with changes for
-  larp-linux. GPL-3.0-or-later.
+  Warp. GPL-3.0-or-later.
 
 The package contains no DLL from any other project, no game file and no
 shader made from the game.
@@ -72,7 +72,7 @@ Upstream larp v1.2.3's replacement shaders (setup.sh --with-shader-replace)
   (sha256sum of every file, sorted by path, then the SHA-256 of that list)
   and keeps the folder only when the result is:
   8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04  shader-replace/ (all files)
-  These shaders are made from the game's own shaders. larp-linux does not
+  These shaders are made from the game's own shaders. Warp does not
   ship them.
 
 Microsoft Agility SDK 1.620.2 (setup.sh --with-agility; Microsoft's licence)

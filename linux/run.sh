@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# larp Linux launcher. Upstream larp's linux/run.sh (tag v1.2.3-linux.1;
+# Warp Linux launcher. Upstream larp's linux/run.sh (tag v1.2.3-linux.1;
 # gamingwithhomie and contributors), GPL-3.0-or-later, changed for the
-# larp-linux release (Lumice/larp-linux): see "larp-linux" comments.
+# Warp release (Lumice/larp-linux): see "Warp" comments. Warp is a fork of larp.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -120,10 +120,10 @@ fi
 
 if [[ "$PRINT_ENV" -eq 0 ]] && ! command -v umu-run >/dev/null 2>&1; then
   larp_reexec_in_nix "$REPO_ROOT" "$SCRIPT_PATH" "${ORIG_ARGS[@]}" || true
-  # larp-linux: without umu-run, Proton's own script starts larp (below).
+  # Warp: without umu-run, Proton's own script starts larp (below).
 fi
 
-# larp-linux: the game path given last is saved here and used when none is given.
+# Warp: the game path given last is saved here and used when none is given.
 GAME_PATH_FILE="$LARP_LINUX_DATA/game-path.txt"
 SAVED_GAME=""
 [[ -r "$GAME_PATH_FILE" ]] && SAVED_GAME="$(head -n 1 "$GAME_PATH_FILE")"
@@ -160,7 +160,7 @@ fi
 
 LARP_EXE="$REPO_ROOT/target/x86_64-pc-windows-msvc/$PROFILE/larp.exe"
 if [[ ! -f "$LARP_EXE" && -f "$REPO_ROOT/target/x86_64-pc-windows-gnu/$PROFILE/larp.exe" ]]; then
-  # larp-linux: our builds use the windows-gnu target.
+  # Warp: our builds use the windows-gnu target.
   LARP_EXE="$REPO_ROOT/target/x86_64-pc-windows-gnu/$PROFILE/larp.exe"
 fi
 if [[ ! -f "$LARP_EXE" && -f "$REPO_ROOT/bin/larp.exe" ]]; then
@@ -231,7 +231,7 @@ if [[ ! -d "$SHADER_REPLACE_DIR" && -d "$REPO_ROOT/bin/shader-replace" ]]; then
   SHADER_REPLACE_DIR="$REPO_ROOT/bin/shader-replace"
 fi
 if [[ ! -d "$SHADER_REPLACE_DIR" && -d "$LARP_LINUX_SHADER_REPLACE_DIR" ]]; then
-  # larp-linux: the package has none; setup.sh --with-shader-replace fetches
+  # Warp: the package has none; setup.sh --with-shader-replace fetches
   # upstream's. Without it larp runs every program translated (one warning).
   SHADER_REPLACE_DIR="$LARP_LINUX_SHADER_REPLACE_DIR"
 fi
@@ -240,7 +240,7 @@ if [[ -d "$SHADER_REPLACE_DIR" && -z "${LARP_SHADER_REPLACE:-}" ]]; then
   LARP_SHADER_REPLACE="$(larp_to_wine_path "$SHADER_REPLACE_DIR")"
 fi
 
-# larp-linux: no LARP_FRAME_RATE here. larp-options.ini's frame_rate (60;
+# Warp: no LARP_FRAME_RATE here. larp-options.ini's frame_rate (60;
 # 30 on a Deck) applies, and an environment value would lock F10's.
 # Leave LARP_PRELOAD_THREADS unset unless the user chose one so larp's
 # RAM- and UMA-aware worker cap protects 16 GB systems and handhelds (#456, #755).
@@ -248,13 +248,13 @@ export LARP_DSTORAGE_WORKERS="${LARP_DSTORAGE_WORKERS:-$DSTORAGE_DEFAULT}"
 export LARP_DSTORAGE_STAGING_MB="${LARP_DSTORAGE_STAGING_MB:-128}"
 export LARP_DSTORAGE_CACHE_GB="${LARP_DSTORAGE_CACHE_GB:-64}"
 
-# larp-linux: SDL3.dll (pads) from setup.sh's fetch.
+# Warp: SDL3.dll (pads) from setup.sh's fetch.
 if [[ -z "${LARP_SDL_PATH:-}" && -f "$LARP_LINUX_SDL_DIR/SDL3.dll" ]]; then
   LARP_SDL_PATH="$(larp_to_wine_path "$LARP_LINUX_SDL_DIR")"
   export LARP_SDL_PATH
 fi
 
-# larp-linux: Wine's Wayland driver when larp-options.ini says `wayland = 1`
+# Warp: Wine's Wayland driver when larp-options.ini says `wayland = 1`
 # (or LARP_LINUX_WAYLAND=1). Not on a Deck: gamescope runs X11 programs.
 WAYLAND="${LARP_LINUX_WAYLAND:-$(larp_ini_value "$OPTIONS_INI" wayland)}"
 case "${WAYLAND,,}" in
@@ -271,21 +271,21 @@ dlss_symlinks=()
 case "$GPU_VENDOR" in
   nvidia)
     export PROTON_FORCE_NVAPI="${PROTON_FORCE_NVAPI:-1}"
-    # larp-linux: dxvk-nvapi for DLSS and Reflex (Proton's own switch, too).
+    # Warp: dxvk-nvapi for DLSS and Reflex (Proton's own switch, too).
     export PROTON_ENABLE_NVAPI="${PROTON_ENABLE_NVAPI:-1}"
-    # larp-linux: stopped Xid 13/109 GPU faults on a 4090 (Marvisak/VIctory#542).
+    # Warp: stopped Xid 13/109 GPU faults on a 4090 (Marvisak/VIctory#542).
     export VKD3D_DISABLE_EXTENSIONS="${VKD3D_DISABLE_EXTENSIONS:-VK_NV_raw_access_chains}"
     export VKD3D_FILTER_DEVICE_NAME="${VKD3D_FILTER_DEVICE_NAME:-NVIDIA}"
     export DXVK_FILTER_DEVICE_NAME="${DXVK_FILTER_DEVICE_NAME:-NVIDIA}"
     export __GL_SHADER_DISK_CACHE="${__GL_SHADER_DISK_CACHE:-1}"
     export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP="${__GL_SHADER_DISK_CACHE_SKIP_CLEANUP:-1}"
     export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-$LARP_LINUX_CACHE/gl-shader-cache}"
-    # larp-linux: larp's pipelines need more than the driver's 1 GiB default (4 GiB tested).
+    # Warp: larp's pipelines need more than the driver's 1 GiB default (4 GiB tested).
     export __GL_SHADER_DISK_CACHE_SIZE="${__GL_SHADER_DISK_CACHE_SIZE:-4294967296}"
 
     if [[ -e "$LARP_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
       export LARP_DLSS_PATH="${LARP_DLSS_PATH:-$(larp_to_wine_path "$LARP_LINUX_DLSS_DIR")}"
-      # larp-linux: upscaler, its scale, Reflex and frame generation are not
+      # Warp: upscaler, its scale, Reflex and frame generation are not
       # set here. larp picks DLSS by itself when it is ready, the preset in
       # larp-options.ini gives the scale, and F10 changes all of them (an
       # environment value would lock them in F10). Set them in linux.env to force.
@@ -322,10 +322,10 @@ case "$GPU_VENDOR" in
         *) export RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL},transfer_queue" ;;
       esac
     fi
-    # larp-linux: no LARP_UPSCALER / _SCALE here either (see the NVIDIA part).
+    # Warp: no LARP_UPSCALER / _SCALE here either (see the NVIDIA part).
     ;;
   *)
-    # larp-linux: Intel and unknown GPUs: FSR 3.1 when setup.sh fetched it (untested).
+    # Warp: Intel and unknown GPUs: FSR 3.1 when setup.sh fetched it (untested).
     if [[ -z "${LARP_FSR_PATH:-}" && -f "$LARP_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
       LARP_FSR_PATH="$(larp_to_wine_path "$LARP_LINUX_FSR_DIR")"
       export LARP_FSR_PATH
@@ -354,7 +354,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   RUN_ARGS+=("--execute")
 fi
 RUN_ARGS+=("${PASS_ARGS[@]+"${PASS_ARGS[@]}"}")
-# larp-linux: skip the intro video, as upstream's Windows launch.ps1 does.
+# Warp: skip the intro video, as upstream's Windows launch.ps1 does.
 # Title arguments go after larp's own `--`.
 if [[ "$INTRO" != "1" ]]; then
   has_dashdash=0

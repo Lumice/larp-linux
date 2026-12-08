@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# larp-linux: start the game. The first time, give the game's folder (the
+# Warp: start the game. The first time, give the game's folder (the
 # one with game_scarlett_master.exe); it is saved for later starts:
 #   ./play.sh /path/to/game
 # Then just ./play.sh (also as a Steam "non-Steam game"). Options:

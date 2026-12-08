@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the larp-linux release packages from their allowlists, then audits them.
+# Builds the Warp release packages from their allowlists, then audits them.
 #
 #   tools/release/package.sh --exe LARP_EXE --out DIR --private FILE [--version V] [--rev REV] [--no-strip]
 #
@@ -19,11 +19,11 @@
 #           uncommitted changes never reach a package.
 #
 # Two packages, the same stripped larp.exe in both:
-#   larp-linux-V (design D1-D3: Linux and Steam Deck; no third-party DLLs,
-#   setup.sh fetches them; no shader-replace/):
+#   warp-V-linux (design D1-D3: Linux; no third-party DLLs, setup.sh fetches
+#   them; no shader-replace/):
 #     README.txt LICENSE THIRD-PARTY.txt SHA256SUMS larp-options.ini play.sh
 #     linux/{common.sh,run.sh,setup.sh,config.example.env} bin/larp.exe
-#   larp-linux-V-windows-experimental (D1 reversed for Windows only, 2026-12-08:
+#   warp-V-windows-experimental (D1 reversed for Windows only, 2026-12-08:
 #   untested on real Windows; setup.ps1 fetches the same pinned files):
 #     README-WINDOWS.txt LICENSE THIRD-PARTY.txt SHA256SUMS larp-options.ini
 #     setup.ps1 setup.bat play.bat bin/larp.exe
@@ -50,9 +50,10 @@ done
 [[ -f "$EXE" ]] || { printf 'package: no exe at %s\n' "$EXE" >&2; exit 2; }
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || { printf 'package: bad version %s\n' "$VERSION" >&2; exit 2; }
 
-NAME="larp-linux-$VERSION"
-# The Windows package's name, in one place (it changes with the rename).
-WIN_NAME="larp-linux-$VERSION-windows-experimental"
+# The packages' name stem, in one place (shown name Warp; repo and tag stem warp-linux).
+STEM="warp-$VERSION"
+NAME="$STEM-linux"
+WIN_NAME="$STEM-windows-experimental"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd -P)"
 for n in "$NAME" "$WIN_NAME"; do
@@ -180,13 +181,13 @@ for n in "$NAME" "$WIN_NAME"; do
   mv "$STAGE/$n.zip" "$OUT/$n.zip"
 done
 {
-  printf 'package %s\n' "$NAME"
+  printf 'package %s\n' "$STEM"
   printf 'commit %s\n' "$COMMIT"
   printf 'exe in   %s  (%s)\n' "$(sha256sum "$EXE" | cut -d ' ' -f 1)" "$([[ "$STRIP" -eq 1 ]] && echo 'unstripped; keep for crash symbols' || echo 'as packaged')"
   printf 'exe out  %s  bin/larp.exe (both packages)\n' "$(sha256sum "$OUT/$NAME/bin/larp.exe" | cut -d ' ' -f 1)"
   for n in "$NAME" "$WIN_NAME"; do
     printf 'zip      %s  %s.zip (%s bytes)\n' "$(sha256sum "$OUT/$n.zip" | cut -d ' ' -f 1)" "$n" "$(stat -c %s "$OUT/$n.zip")"
   done
-} > "$OUT/$NAME.info"
-cat "$OUT/$NAME.info"
+} > "$OUT/$STEM.info"
+cat "$OUT/$STEM.info"
 printf 'package: written to %s (local only; publishing needs the owner'"'"'s OK)\n' "$OUT"

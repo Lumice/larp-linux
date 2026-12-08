@@ -13,8 +13,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 REV="${1:-HEAD}"
 VERSION="1.2.3.1"
-NAME="larp-linux-$VERSION"
-WIN_NAME="larp-linux-$VERSION-windows-experimental"
+# As package.sh names them (stem warp-V).
+NAME="warp-$VERSION-linux"
+WIN_NAME="warp-$VERSION-windows-experimental"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit a larp-linux release package before it is published.
+"""Audit a Warp release package before it is published.
 
   audit.py PKG_DIR --private FILE [--zip ZIP] [--setup SETUP] [--kind linux|windows]
            [--linux-setup linux/setup.sh]

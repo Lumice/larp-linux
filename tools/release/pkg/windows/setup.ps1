@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-larp-linux for Windows (EXPERIMENTAL, UNTESTED on real Windows): one-time setup.
+Warp for Windows (EXPERIMENTAL, UNTESTED on real Windows): one-time setup.
+Warp is a fork of larp (https://github.com/larpcity/larp), GPL-3.0-or-later.
 
 .DESCRIPTION
 The Windows counterpart of the Linux package's linux/setup.sh. It does the
@@ -45,7 +46,7 @@ Do not download NVIDIA's DLSS DLLs.
 Do not download AMD's FidelityFX DLLs.
 
 .PARAMETER SkipSdl
-Do not download SDL3.dll (larp then reads pads through XInput).
+Do not download SDL3.dll (Warp then reads pads through XInput).
 
 .PARAMETER WithShaderReplace
 Also download upstream larp's compiled replacement shaders (ray traced
@@ -140,7 +141,7 @@ function Save-Url([string]$Url, [string]$Dest) {
     for ($try = 1; $try -le 3; $try++) {
         $client = New-Object System.Net.WebClient
         try {
-            $client.Headers.Add('User-Agent', 'larp-linux-setup')
+            $client.Headers.Add('User-Agent', 'warp-setup')
             $client.DownloadFile($Url, $Dest)
             return $true
         } catch {
@@ -265,8 +266,18 @@ $vendor = Get-GpuVendor
 $build = [Environment]::OSVersion.Version.Build
 $d3dcompiler = Join-Path $env:SystemRoot 'System32\d3dcompiler_47.dll'
 
+# What is tested, said by every run (README-WINDOWS.txt says the same).
+Write-Note 'Warp for Windows is EXPERIMENTAL and UNTESTED: nobody has run it on real Windows.'
+Write-Note 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton).'
+Write-Note 'Other NVIDIA cards with enough video memory should work on Linux.'
+Write-Note 'Untested, may not run: AMD cards and the Steam Deck. Reports are welcome.'
+if ($vendor -eq 'amd') {
+    Write-Warn 'this is an AMD card. Nobody has tested Warp on AMD cards; it may not run.'
+}
+Write-Note ''
+
 if ($Check) {
-    Write-Note 'larp-linux Windows setup check (experimental, untested on real Windows)'
+    Write-Note 'Warp Windows setup check (experimental, untested on real Windows)'
     Write-Note ('  folder:          ' + $Root)
     Write-Note ('  larp.exe:        ' + $(if (Test-Path -LiteralPath $LarpExe -PathType Leaf) { 'present' } else { 'MISSING' }))
     $saved = Read-SavedGameDir
@@ -338,7 +349,7 @@ Write-Note ('Saved the game folder in game-dir.txt: ' + $gameFolder)
 if (Test-Path -LiteralPath $d3dcompiler -PathType Leaf) {
     Write-Note 'd3dcompiler_47.dll: Windows has it, nothing to fetch.'
 } else {
-    Write-Warn ('Windows has no ' + $d3dcompiler + ': larp''s ray traced lighting helpers stay off.')
+    Write-Warn ('Windows has no ' + $d3dcompiler + ': Warp''s ray traced lighting helpers stay off.')
 }
 
 try {
@@ -473,7 +484,7 @@ try {
             if ($srOk) {
                 Write-Note 'shader-replace ready in bin\shader-replace; larp.exe uses it.'
             } else {
-                Write-Warn 'could not fetch shader-replace (or its files differ from the pinned ones): larp runs without it.'
+                Write-Warn 'could not fetch shader-replace (or its files differ from the pinned ones): Warp runs without it.'
             }
         }
     }

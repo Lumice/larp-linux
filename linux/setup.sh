@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# larp Linux setup. Upstream larp's linux/setup.sh (tag v1.2.3-linux.1;
+# Warp Linux setup. Upstream larp's linux/setup.sh (tag v1.2.3-linux.1;
 # gamingwithhomie and contributors), GPL-3.0-or-later, changed for the
-# larp-linux release (Lumice/larp-linux): see "larp-linux" comments.
+# Warp release (Lumice/larp-linux): see "Warp" comments. Warp is a fork of larp.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,7 +17,7 @@ SKIP_D3DCOMPILER=0
 FORCE_D3DCOMPILER=0
 SKIP_FSR=0
 DLSS_SOURCE_ARG=""
-# larp-linux: vendor DLL fetches (design D2) and the optional shader folder.
+# Warp: vendor DLL fetches (design D2) and the optional shader folder.
 SKIP_DLSS=0
 SKIP_SDL=0
 WITH_AGILITY=0
@@ -37,7 +37,7 @@ Options:
   --force-d3dcompiler  Reinstall native d3dcompiler_47.dll via winetricks even if present
   --skip-fsr           AMD: do not fetch AMD's signed FidelityFX DLLs (FSR 4 upscaling and frame generation)
   --skip-dlss          NVIDIA: do not fetch NVIDIA's DLSS DLLs
-  --skip-sdl           do not fetch SDL3.dll (larp then reads pads through XInput)
+  --skip-sdl           do not fetch SDL3.dll (Warp then reads pads through XInput)
   --with-agility       also fetch Microsoft's Agility SDK D3D12 runtime (does nothing under Proton)
   --with-shader-replace
                        fetch upstream larp's compiled replacement shaders (ray traced
@@ -108,7 +108,7 @@ done
 GPU_VENDOR="$(larp_detect_gpu)"
 PROTON_DIR="$(larp_find_proton || true)"
 
-# larp-linux (design D2): the pinned third-party downloads. Each SHA-256 is
+# Warp (design D2): the pinned third-party downloads. Each SHA-256 is
 # of the file larp loads; THIRD-PARTY.txt lists the same values.
 # NVIDIA DLSS 310.9.16 (NVIDIA RTX SDK licence), from NVIDIA's DLSS SDK
 # repository. Hashes: the 310.9.16 DLLs upstream larp's own release package
@@ -137,14 +137,28 @@ AGILITY_NUPKG_SHA256=''
 # has no Linux zip, and the folder is the same on every platform). Both
 # hashes are of that zip as GitHub serves it (the zip's matches GitHub's
 # own asset digest); its 243 files have the same names as a dxc build of
-# the larp-linux tree's shaders/replace (unchanged from v1.2.3).
+# the Warp tree's shaders/replace (unchanged from v1.2.3).
 SHADER_REPLACE_VERSION='v1.2.3'
 SHADER_REPLACE_URL="https://github.com/larpcity/larp/releases/download/${SHADER_REPLACE_VERSION}/larp-${SHADER_REPLACE_VERSION}-windows-FULL.zip"
 SHADER_REPLACE_ZIP_SHA256='fe327978f17801c4fb8e0afb344db21d95fe9382c462578db70c8adf6fd37449'
 SHADER_REPLACE_MANIFEST_SHA256='8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04'
 
+# Warp: what is tested, said by every setup run (README.txt says the same).
+warp_platform_note() {
+  printf 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton).\n'
+  printf 'Other NVIDIA cards with enough video memory should work.\n'
+  printf 'Untested, may not run: AMD cards and the Steam Deck. Reports are welcome.\n'
+  printf 'Experimental and untested: the Windows zip.\n'
+  if larp_is_deck; then
+    printf 'note: this is a Steam Deck. Nobody has tested Warp on it, and the Deck is likely too weak for this game even if it starts.\n' >&2
+  elif [[ "$GPU_VENDOR" == "amd" ]]; then
+    printf 'note: this is an AMD card. Nobody has tested Warp on AMD cards; it may not run.\n' >&2
+  fi
+}
+warp_platform_note
+
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  printf 'larp Linux setup check\n'
+  printf 'Warp Linux setup check\n'
   printf '  repo:        %s\n' "$REPO_ROOT"
   printf '  data dir:    %s\n' "$LARP_LINUX_DATA"
   printf '  cache dir:   %s\n' "$LARP_LINUX_CACHE"
@@ -184,7 +198,7 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
 fi
 
 missing_tools=()
-# larp-linux: umu-run is not required: Proton's own script stands in (needs python3).
+# Warp: umu-run is not required: Proton's own script stands in (needs python3).
 if ! command -v umu-run >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
   missing_tools+=("umu-run or python3")
 fi
@@ -278,7 +292,7 @@ if [[ "$GPU_VENDOR" == "nvidia" ]]; then
     fi
   fi
 
-  # larp-linux (D2): NVIDIA's DLSS DLLs from NVIDIA's own DLSS SDK
+  # Warp (D2): NVIDIA's DLSS DLLs from NVIDIA's own DLSS SDK
   # repository, checked against the pins below. A file already there (the
   # user's, or one fetched before) is kept.
   if [[ "$SKIP_DLSS" -eq 0 ]]; then
@@ -294,7 +308,7 @@ if [[ "$GPU_VENDOR" == "nvidia" ]]; then
     done
   fi
 
-  # larp-linux: the driver's frame generation / ray reconstruction DLLs only
+  # Warp: the driver's frame generation / ray reconstruction DLLs only
   # where the pinned fetch above left none (the tested set is all 310.9.16).
   nv_wine_dir="$(larp_find_nvidia_wine_dir || true)"
   if [[ -n "$nv_wine_dir" ]]; then
@@ -324,7 +338,7 @@ FSR_DLLS=(
   'amd_fidelityfx_upscaler_dx12.dll aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'
   'amd_fidelityfx_framegeneration_dx12.dll e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6'
 )
-# larp-linux: also on Intel and unknown GPUs (FSR 3.1 there; untested).
+# Warp: also on Intel and unknown GPUs (FSR 3.1 there; untested).
 if [[ "$GPU_VENDOR" != "nvidia" && "$SKIP_FSR" -eq 0 \
       && -f "$REPO_ROOT/bin/fsr/amd_fidelityfx_loader_dx12.dll" ]]; then
   # A release package ships them in bin/fsr, which larp.exe loads by itself.
@@ -354,7 +368,7 @@ elif [[ "$GPU_VENDOR" != "nvidia" && "$SKIP_FSR" -eq 0 ]]; then
   fi
 fi
 
-# larp-linux (D2): SDL3.dll, for pads SDL knows (Steam Input, PlayStation,
+# Warp (D2): SDL3.dll, for pads SDL knows (Steam Input, PlayStation,
 # Switch and others). The official Windows build from libsdl.org's GitHub
 # releases; only SDL3.dll is taken from the zip and checked.
 if [[ "$SKIP_SDL" -eq 0 ]]; then
@@ -379,7 +393,7 @@ if [[ "$SKIP_SDL" -eq 0 ]]; then
   fi
 fi
 
-# larp-linux (D2), opt-in: Microsoft's Agility SDK runtime (D3D12Core.dll,
+# Warp (D2), opt-in: Microsoft's Agility SDK runtime (D3D12Core.dll,
 # d3d12SDKLayers.dll) from the NuGet package. Under Proton, d3d12 is
 # vkd3d-proton, which never loads it, and our larp.exe has no
 # D3D12SDKVersion export, so it does nothing on Linux; kept for a copy of the
@@ -400,10 +414,10 @@ if [[ "$WITH_AGILITY" -eq 1 ]]; then
   rm -rf "$agility_tmp"
 fi
 
-# larp-linux, opt-in (default off; LARP_LINUX_SHADER_REPLACE=1 or
+# Warp, opt-in (default off; LARP_LINUX_SHADER_REPLACE=1 or
 # --with-shader-replace): upstream larp's compiled replacement shaders
 # (bin/shader-replace/ of upstream's own v1.2.3 release zip). They are
-# reworked from the title's shaders, so the larp-linux package does not
+# reworked from the title's shaders, so the Warp package does not
 # carry them. Without them larp translates every program and ray traced
 # shadows, reflections and some indirect light are missing. The folder is
 # checked file by file (larp_dir_manifest_sha256) against the pin below.
@@ -436,7 +450,7 @@ case "${WITH_SHADER_REPLACE,,}" in
       if [[ "$sr_ok" -eq 1 ]]; then
         printf 'shader-replace ready in %s; linux/run.sh uses it.\n' "$LARP_LINUX_SHADER_REPLACE_DIR"
       else
-        printf 'warning: could not fetch shader-replace (or its files differ from the pinned ones): larp runs without it.\n' >&2
+        printf 'warning: could not fetch shader-replace (or its files differ from the pinned ones): Warp runs without it.\n' >&2
       fi
     fi
     ;;

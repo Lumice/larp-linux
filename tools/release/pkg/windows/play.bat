@@ -1,11 +1,12 @@
 @echo off
-rem larp-linux for Windows (experimental, untested on real Windows): starts the game.
+rem Warp for Windows (experimental, untested on real Windows): starts the game.
+rem Warp is a fork of larp (https://github.com/larpcity/larp), GPL-3.0-or-later.
 rem Run setup.bat once first. Options: larp-options.ini (larp.exe reads it itself).
-rem Everything larp writes stays in this folder: cache, data (saves) and logs.
+rem Everything Warp writes stays in this folder: cache, data (saves) and logs.
 rem Arguments go to larp.exe after its run command, for example: play.bat --console series-s
 rem Follows upstream larp's Windows launchers (docs/launchers in the source).
 setlocal
-title larp-linux (Windows, experimental)
+title Warp (Windows, experimental)
 set "LARP_ROOT=%~dp0"
 if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
 
@@ -45,12 +46,12 @@ if not defined LARP_DSTORAGE_CACHE_GB set "LARP_DSTORAGE_CACHE_GB=64"
 set "LARP_LOG=%LARP_ROOT%\logs\play.log"
 if exist "%LARP_LOG%" move /y "%LARP_LOG%" "%LARP_ROOT%\logs\play-previous.log" >nul
 
-echo Starting larp-linux (Windows, EXPERIMENTAL and untested on real Windows)...
+echo Starting Warp (Windows, EXPERIMENTAL and untested on real Windows)...
 echo Game:     "%LARP_GAME_DIR%"
 echo Data:     "%LARP_DATA_DIR%"
 echo Cache:    "%LARP_CACHE_DIR%"
 echo Log:      "%LARP_LOG%"
-echo In-game:  F10 = larp menu, F9 = performance panel, Alt+Enter = fullscreen
+echo In-game:  F10 = Warp menu, F9 = performance panel, Alt+Enter = fullscreen
 echo The first start compiles the game's shaders and takes much longer.
 echo.
 
@@ -60,7 +61,7 @@ set "RC=%ERRORLEVEL%"
 popd
 echo [larp exited with code %RC%]>> "%LARP_LOG%"
 if "%RC%"=="0" exit /b 0
-echo larp exited with code %RC%. The log is "%LARP_LOG%"
+echo larp.exe exited with code %RC%. The log is "%LARP_LOG%"
 echo To report a problem, run "bin\larp.exe zip-logs" in this folder and attach the zip it makes.
 pause
 exit /b %RC%

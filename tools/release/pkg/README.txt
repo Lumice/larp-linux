@@ -1,27 +1,33 @@
-larp-linux 1.2.3.1
-==================
+Warp 1.2.3.1
+============
 
-larp-linux runs the Xbox Series version of GTA VI on Linux through Proton.
+Warp runs the Xbox Series version of GTA VI on Linux through Proton.
 You must own the game. This package contains no game files.
 
-larp-linux is a build of larp (https://github.com/larpcity/larp) for
-Proton on Linux. It adds fixes and defaults that were tested on Linux.
+Warp is a fork of larp (https://github.com/larpcity/larp). It adds fixes
+and defaults that were tested on Linux. Like larp, it is free software
+under the GPL, version 3 or later.
 Source code: https://github.com/Lumice/larp-linux (GPL-3.0-or-later).
 
 
 What is tested
 --------------
 
-Tested: one NVIDIA RTX 5070 with 12 GB of video memory, on Linux, with
-GE-Proton. Nothing else is tested.
+Tested: Linux with an NVIDIA card (one RTX 5070 with 12 GB of video
+memory) and GE-Proton. Other NVIDIA cards with enough video memory should
+work.
 
-Not tested: AMD and Intel graphics cards on Linux, and the Steam Deck. They
-can work, but nobody tried this package on them. Reports are welcome.
+Untested, may not run: AMD cards and the Steam Deck. Nobody has tried this
+package on them. The Steam Deck is likely too weak for this game, even if
+it starts. Reports are welcome.
 
-Windows: this package is for Linux only. On Windows, use upstream larp's own
-release: https://github.com/larpcity/larp/releases
-The release also has an experimental Windows zip of larp-linux. Nobody has
-tested it on Windows; see its README-WINDOWS.txt.
+Experimental and untested: Windows. The release has a separate Windows
+zip; see its README-WINDOWS.txt. This package is for Linux only. For a
+Windows build that people test on Windows, use upstream larp's release:
+https://github.com/larpcity/larp/releases
+
+Upstream larp makes separate test builds with fixes for AMD cards; Warp
+does not have those fixes.
 
 
 What you need
@@ -30,7 +36,7 @@ What you need
 1. The game folder. It contains game_scarlett_master.exe.
 2. Steam with Proton Experimental, or GE-Proton 11-16 or newer.
 3. winetricks, curl and unzip. Your package manager has them.
-4. umu-launcher (recommended). Without it, larp-linux starts Proton's own
+4. umu-launcher (recommended). Without it, Warp starts Proton's own
    script, which needs python3.
 
 
@@ -54,26 +60,22 @@ First start on a Linux desktop
 
      ./play.sh /path/to/the/game/folder
 
-   larp-linux saves the folder. Later, start the game with ./play.sh only.
+   Warp saves the folder. Later, start the game with ./play.sh only.
 
 To see what a start will use, without starting the game, run:
 
      ./play.sh --print-env
 
 
-Steam and the Steam Deck
-------------------------
+Start from Steam
+----------------
 
-The Steam Deck is not tested.
-
-1. On the Deck, switch to Desktop Mode.
-2. Do steps 1 to 4 of "First start on a Linux desktop" in Konsole.
-3. In Steam, select "Add a Non-Steam Game" and select play.sh.
-4. Do not set a compatibility tool on that shortcut. play.sh starts Proton
+1. Do steps 1 to 4 of "First start on a Linux desktop".
+2. In Steam, select "Add a Non-Steam Game" and select play.sh.
+3. Do not set a compatibility tool on that shortcut. play.sh starts Proton
    itself.
 
-On a Steam Deck, larp-linux uses the "deck" preset: Series S, 1280x720,
-30 fps and pads only.
+The Steam Deck is not tested (see "What is tested").
 
 
 Options
@@ -83,22 +85,25 @@ larp-options.ini (beside the bin folder) holds a short list of options.
 Delete a line to get its default.
 
   preset      auto picks a row by the video memory of your card: 16gb, 12gb
-              or 8gb, or deck on a Steam Deck. Only 12gb is tested.
+              or 8gb. Only 12gb is tested. (There is also an untested deck
+              row, which auto picks on a Steam Deck.)
   resolution  auto, 1440p, 2160p, 1080p or 720p.
-  frame_rate  auto (60, or 30 on a Deck), 30, 40 or 60.
+  frame_rate  auto (60, or 30 with the deck row), 30, 40 or 60.
   input       auto (keyboard and mouse, and pads), pad or kbm.
               The default is pad on a Steam Deck.
   display     borderless or windowed.
   wayland     1 uses Wine's Wayland driver. It needs GE-Proton. Not on a
               Steam Deck.
 
-In the game, F10 opens the larp menu. It has more settings, for example
+In the game, F10 opens the Warp menu. It has more settings, for example
 the upscaler (DLSS or FSR), frame generation and gamma. A choice that you
 make in F10 is used before larp-options.ini. F9 shows the performance panel.
 
 
-Where larp-linux keeps its files
---------------------------------
+Where Warp keeps its files
+--------------------------
+
+Warp keeps larp's folder names, so saves and caches of larp stay usable.
 
   ~/.local/share/larp       the Proton prefix, saves, DLSS, FSR, SDL3 and
                             play.log (the log of the last start)
@@ -119,7 +124,7 @@ Ray traced shadows and reflections
 This package does not contain upstream larp's replacement shaders
 (the shader-replace folder). They are made from the game's own shaders.
 Without them, the game runs, but ray traced shadows, ray traced
-reflections and some indirect light are missing. larp writes one warning
+reflections and some indirect light are missing. Warp writes one warning
 about it at the start.
 
 If you want them, the setup can download the folder from upstream larp's
@@ -140,13 +145,23 @@ Known problems
    that file when you report a problem.
 
 
+Report a problem
+----------------
+
+Report problems with Warp at https://github.com/Lumice/larp-linux/issues
+(not to upstream larp: upstream did not make this build). Attach
+~/.local/share/larp/play.log, and say which graphics card, Linux
+distribution (or Steam Deck) and Proton version you use.
+
+
 Licence and credits
 -------------------
 
-larp-linux, larp and VIctory are free software under the GNU General Public
-License, version 3 or later. See LICENSE. The launcher in linux/ is upstream
-larp's Linux launcher with changes for this package. THIRD-PARTY.txt lists
-the other parts and where they come from.
+Warp, larp and VIctory are free software under the GNU General Public
+License, version 3 or later. See LICENSE. Warp is a fork of larp
+(https://github.com/larpcity/larp), which is a fork of VIctory. The
+launcher in linux/ is upstream larp's Linux launcher with changes for this
+package. THIRD-PARTY.txt lists the other parts and where they come from.
 
 Thanks to the larp and VIctory authors and contributors, and to everyone
 who made Proton, Wine, vkd3d-proton and DXVK.

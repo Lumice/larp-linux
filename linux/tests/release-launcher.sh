@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the larp-linux release additions to linux/ (common.sh helpers and
+# Tests of the Warp release additions to linux/ (common.sh helpers and
 # run.sh --print-env) on a fake package, game and Proton in a temporary
 # folder: no Steam, Proton, GPU or network needed.
 #
