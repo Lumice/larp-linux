@@ -35,6 +35,10 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// The name and version people see for this build (the program and its
+/// files keep the name larp: larp.exe, `LARP_*`, larp-options.ini).
+const SHOWN_NAME: &str = "Warp 1.2.3.1";
+
 #[derive(Parser)]
 #[command(
     name = "larp",
@@ -253,6 +257,9 @@ fn main() -> Result<()> {
             // `DllMain`, so `LARP_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
             let host = execute.then(host_name::apply);
+            // The release's shown name, first in the log (play.log), so a bug
+            // report says which build it is.
+            println!("{SHOWN_NAME} (a fork of larp, https://github.com/larpcity/larp; GPL-3.0-or-later)");
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let card_from_command_line = card_budget.is_some();
