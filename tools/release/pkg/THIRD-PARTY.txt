@@ -66,15 +66,16 @@ Microsoft d3dcompiler_47.dll
 -------------------------------
 
 Upstream larp v1.2.3's replacement shaders (setup.sh --with-shader-replace)
-  From https://github.com/gamingwithhomie/larp/releases/download/v1.2.3/larp-v1.2.3-linux-proton-FULL.zip
-  Only its bin/shader-replace folder is taken. The setup hashes each file
+  From https://github.com/larpcity/larp/releases/download/v1.2.3/larp-v1.2.3-windows-FULL.zip
+  fe327978f17801c4fb8e0afb344db21d95fe9382c462578db70c8adf6fd37449  larp-v1.2.3-windows-FULL.zip
+  Only its bin/shader-replace folder is taken (the same on every platform). The setup hashes each file
   (sha256sum of every file, sorted by path, then the SHA-256 of that list)
   and keeps the folder only when the result is:
-  03b13d70c10c7441e20779195c3e7a5f49e7ee76b6a8c4144597d2eadd94000a  shader-replace/ (all files)
+  8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04  shader-replace/ (all files)
   These shaders are made from the game's own shaders. larp-linux does not
   ship them.
 
-Microsoft Agility SDK 1.620.0 (setup.sh --with-agility; Microsoft's licence)
-  From https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.0/microsoft.direct3d.d3d12.1.620.0.nupkg
+Microsoft Agility SDK 1.620.2 (setup.sh --with-agility; Microsoft's licence)
+  From https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg
   No hash is pinned yet, so the setup does not download it. Proton does
   not use it.

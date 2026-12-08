@@ -126,19 +126,22 @@ SDL_VERSION='3.4.20'
 SDL_URL="https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}-win32-x64.zip"
 SDL_ZIP_SHA256=''
 SDL_DLL_SHA256='66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
-# Microsoft Agility SDK 1.620 (larp's agility.rs asks for SDK version 620).
+# Microsoft Agility SDK 1.620 (larp's agility.rs asks for SDK version 620;
+# package 1.620.2, as agility.rs says; NuGet has no 1.620.0).
 # Opt-in, and no hash pinned yet (see --with-agility).
-AGILITY_VERSION='1.620.0'
+AGILITY_VERSION='1.620.2'
 AGILITY_URL="https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/${AGILITY_VERSION}/microsoft.direct3d.d3d12.${AGILITY_VERSION}.nupkg"
 AGILITY_NUPKG_SHA256=''
-# Upstream larp v1.2.3's compiled replacement shaders (opt-in). The manifest
-# hash is of a dxc build of v1.2.3's shaders/replace, which the larp-linux
-# tree has unchanged; earlier dxc builds of ours matched upstream's packaged
-# folder file for file. The zip's own hash: not pinned.
+# Upstream larp v1.2.3's compiled replacement shaders (opt-in), from
+# upstream's v1.2.3 FULL zip (the repository is now larpcity/larp; v1.2.3
+# has no Linux zip, and the folder is the same on every platform). Both
+# hashes are of that zip as GitHub serves it (the zip's matches GitHub's
+# own asset digest); its 243 files have the same names as a dxc build of
+# the larp-linux tree's shaders/replace (unchanged from v1.2.3).
 SHADER_REPLACE_VERSION='v1.2.3'
-SHADER_REPLACE_URL="https://github.com/gamingwithhomie/larp/releases/download/${SHADER_REPLACE_VERSION}/larp-${SHADER_REPLACE_VERSION}-linux-proton-FULL.zip"
-SHADER_REPLACE_ZIP_SHA256=''
-SHADER_REPLACE_MANIFEST_SHA256='03b13d70c10c7441e20779195c3e7a5f49e7ee76b6a8c4144597d2eadd94000a'
+SHADER_REPLACE_URL="https://github.com/larpcity/larp/releases/download/${SHADER_REPLACE_VERSION}/larp-${SHADER_REPLACE_VERSION}-windows-FULL.zip"
+SHADER_REPLACE_ZIP_SHA256='fe327978f17801c4fb8e0afb344db21d95fe9382c462578db70c8adf6fd37449'
+SHADER_REPLACE_MANIFEST_SHA256='8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04'
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
   printf 'larp Linux setup check\n'
@@ -399,7 +402,7 @@ fi
 
 # larp-linux, opt-in (default off; LARP_LINUX_SHADER_REPLACE=1 or
 # --with-shader-replace): upstream larp's compiled replacement shaders
-# (bin/shader-replace/ of upstream's own v1.2.3 Linux release zip). They are
+# (bin/shader-replace/ of upstream's own v1.2.3 release zip). They are
 # reworked from the title's shaders, so the larp-linux package does not
 # carry them. Without them larp translates every program and ray traced
 # shadows, reflections and some indirect light are missing. The folder is
