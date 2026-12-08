@@ -1855,7 +1855,11 @@ fn next() -> Arc<Pending> {
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
-    let default = default_workers_for(logical, ram_gib);
+    let default = if crate::host::is_uma_if_ready() {
+        default_workers_for(logical, ram_gib).min((logical / 4).clamp(2, 4))
+    } else {
+        default_workers_for(logical, ram_gib)
+    };
     let env_val = std::env::var("LARP_PRELOAD_THREADS")
         .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
         .ok();
@@ -2168,13 +2172,25 @@ fn leave_out() -> &'static [String] {
 }
 
 fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    if *KEEP.get_or_init(|| std::env::var_os("LARP_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
-        return false;
-    }
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+    static LEFT_OUT: OnceLock<bool> = OnceLock::new();
+    let left_out = *LEFT_OUT.get_or_init(|| {
+        let is_amd = crate::host::host().is_some_and(|h| h.is_amd());
+        glass_left_out_for(is_amd, crate::host::on_wine(), std::env::var("LARP_AMD_GLASS_PREPASS").ok().as_deref())
+    });
+    left_out && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+}
+
+/// Whether the AMD glass prepass is left out: only ever on an AMD host;
+/// there by default on native Windows (amdxc64 crashes on it) and not under
+/// Wine, where RADV makes it (upstream 3df281f); `LARP_AMD_GLASS_PREPASS=1`
+/// keeps it, `0` leaves it out under Wine too.
+fn glass_left_out_for(is_amd: bool, wine: bool, asked: Option<&str>) -> bool {
+    is_amd
+        && match asked {
+            Some("1") => false,
+            Some("0") => true,
+            _ => !wine,
+        }
 }
 
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
@@ -3056,6 +3072,26 @@ mod tests {
         });
         let added = BLOCKED_US.load(Ordering::Relaxed).saturating_sub(before);
         assert!(added >= 10_000, "only {added} us of a >=20 ms wait counted");
+    }
+}
+
+#[cfg(test)]
+mod amd_glass_tests {
+    use super::glass_left_out_for;
+
+    /// The glass prepass is never left out on another vendor (NVIDIA), set
+    /// or not; on AMD by default only on native Windows.
+    #[test]
+    fn the_glass_prepass_is_left_out_only_on_amd() {
+        for wine in [false, true] {
+            for asked in [None, Some("0"), Some("1"), Some("x")] {
+                assert!(!glass_left_out_for(false, wine, asked), "non-AMD wine={wine} asked={asked:?}");
+            }
+        }
+        assert!(glass_left_out_for(true, false, None));
+        assert!(!glass_left_out_for(true, true, None));
+        assert!(glass_left_out_for(true, true, Some("0")));
+        assert!(!glass_left_out_for(true, false, Some("1")));
     }
 }
 

@@ -119,6 +119,11 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether the adapter has unified memory (an APU or integrated GPU;
+    /// `LARP_UMA` overrides): [`Host::is_uma`].
+    uma: bool,
+    /// Whether that unified memory is cache coherent between CPU and GPU.
+    cache_coherent_uma: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -2278,6 +2283,97 @@ pub(crate) fn host_if_initialized() -> Option<&'static Host> {
     initialized(&HOST)
 }
 
+/// The device's memory architecture: (unified, cache coherent), said once.
+/// Upstream 3df281f (Legion Go 2): D3D12's ARCHITECTURE1 (or ARCHITECTURE)
+/// query, then [`uma_from`].
+fn memory_architecture(device: &ID3D12Device, adapter: Option<&IDXGIAdapter3>) -> (bool, bool) {
+    let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+    // SAFETY: plain queries into value structs of the sizes given.
+    let (reported, coherent, source) = unsafe {
+        if device
+            .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch1).cast(), size_of_val(&arch1) as u32)
+            .is_ok()
+        {
+            (arch1.UMA.as_bool(), arch1.CacheCoherentUMA.as_bool(), "d3d12-arch1")
+        } else if device
+            .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+            .is_ok()
+        {
+            (arch.UMA.as_bool(), arch.CacheCoherentUMA.as_bool(), "d3d12-arch")
+        } else {
+            (false, false, "unknown")
+        }
+    };
+    // SAFETY: the live adapter fills a value descriptor.
+    let desc = adapter.and_then(|a| unsafe { a.GetDesc1() }.ok());
+    let memory = desc.map(|d| (d.VendorId, d.DedicatedVideoMemory as u64, d.SharedSystemMemory as u64));
+    let (uma, source) = uma_from(reported, source, std::env::var("LARP_UMA").ok().as_deref(), on_wine(), memory);
+    tracing::info!(uma, cache_coherent_uma = coherent, source, "host device: memory architecture");
+    (uma, coherent)
+}
+
+/// Unified memory from D3D12's answer (`reported`, from `source`),
+/// `LARP_UMA` (`1`/`on`/`true`, `0`/`off`/`false`) and, under Wine, where
+/// vkd3d-proton shows an APU as a small card plus shared memory: an AMD
+/// (0x1002) or Intel (0x8086) adapter (`memory`: vendor, own and shared
+/// bytes) with at most 4 GiB of its own and at least 4 GiB, and twice its
+/// own, shared. An NVIDIA adapter is never taken for one by that guess.
+fn uma_from(
+    reported: bool,
+    source: &'static str,
+    asked: Option<&str>,
+    wine: bool,
+    memory: Option<(u32, u64, u64)>,
+) -> (bool, &'static str) {
+    match asked.map(str::trim) {
+        Some("1" | "on" | "true") => return (true, "env"),
+        Some("0" | "off" | "false") => return (false, "env"),
+        _ => {}
+    }
+    if !reported
+        && wine
+        && let Some((vendor, own, shared)) = memory
+        && matches!(vendor, 0x1002 | 0x8086)
+        && own <= 4 << 30
+        && shared >= 4 << 30
+        && shared >= own.saturating_mul(2)
+    {
+        return (true, "wine-dxgi-apu");
+    }
+    (reported, source)
+}
+
+#[cfg(test)]
+mod uma_tests {
+    use super::uma_from;
+
+    const GIB: u64 = 1 << 30;
+
+    /// A discrete NVIDIA card is never taken for a unified memory host by
+    /// the Wine guess, whatever its memory figures; AMD and Intel APUs are.
+    #[test]
+    fn the_wine_guess_never_takes_an_nvidia_card() {
+        assert_eq!(uma_from(false, "d3d12-arch1", None, true, Some((0x10de, 2 * GIB, 16 * GIB))).0, false);
+        assert_eq!(uma_from(false, "d3d12-arch1", None, true, Some((0x10de, 12 * GIB, 16 * GIB))).0, false);
+        assert_eq!(uma_from(false, "d3d12-arch1", None, true, Some((0x1002, 12 * GIB, 16 * GIB))).0, false);
+        assert_eq!(uma_from(false, "d3d12-arch1", None, true, Some((0x1002, 512 << 20, 16 * GIB))), (true, "wine-dxgi-apu"));
+        assert_eq!(uma_from(false, "d3d12-arch1", None, true, Some((0x8086, 2 * GIB, 8 * GIB))).0, true);
+        // Not under Wine: D3D12's answer only.
+        assert_eq!(uma_from(false, "d3d12-arch1", None, false, Some((0x1002, 512 << 20, 16 * GIB))).0, false);
+        assert_eq!(uma_from(true, "d3d12-arch1", None, false, None), (true, "d3d12-arch1"));
+        // LARP_UMA wins both ways.
+        assert_eq!(uma_from(false, "d3d12-arch1", Some(" 1 "), false, None), (true, "env"));
+        assert_eq!(uma_from(true, "d3d12-arch1", Some("off"), true, Some((0x1002, 512 << 20, 16 * GIB))), (false, "env"));
+    }
+}
+
+/// Whether the host was made already and has unified memory (an APU);
+/// never makes the host (upstream 3df281f).
+pub(crate) fn is_uma_if_ready() -> bool {
+    host_if_initialized().is_some_and(Host::is_uma)
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -2520,6 +2616,7 @@ fn create() -> windows::core::Result<Host> {
                 "LARP_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it"
             );
         }
+        let (uma, cache_coherent_uma) = memory_architecture(&device, adapter.as_ref());
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
             device,
@@ -2543,6 +2640,8 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
+            uma,
+            cache_coherent_uma,
         })
     }
 }
@@ -5352,6 +5451,12 @@ impl ReadSettle {
 /// (copies of windows) that long before they are let go.
 const SWEEP_SETTLE_MS: u64 = 5000;
 
+/// On a unified memory host (an APU, [`Host::is_uma`]) the sweep behind
+/// flights runs every second instead (upstream 3df281f, Legion Go 2): its
+/// upload pages are the system's memory. Discrete cards keep
+/// [`SWEEP_SETTLE_MS`].
+const UMA_SWEEP_MS: u64 = 1000;
+
 /// What the flights in the air may write ([`Line`]'s `written` and
 /// `by_copy`) as they were last changed, written under the line's lock
 /// ([`in_air_changed`]): the recording threads ask at every constant view,
@@ -7388,8 +7493,14 @@ impl Host {
                 }
             }
             // perf1: on the submission's own graphics queue, where it is small.
-            let mut on_graphics = queue == crate::queues::GRAPHICS && pieces.is_empty() && crate::perf1::feed_graphics();
-            if on_graphics && copies.iter().map(|c| c.len).sum::<u64>() > crate::perf1::feed_graphics_max() {
+            // A unified memory host (an APU) does so by default, up to 512 KiB
+            // (upstream 3df281f's inline copies, Legion Go 2): no copy queue
+            // submission or fence between the queues.
+            let uma_feed = self.uma && crate::perf1::feed_graphics_asked().is_none();
+            let mut on_graphics =
+                queue == crate::queues::GRAPHICS && pieces.is_empty() && (crate::perf1::feed_graphics() || uma_feed);
+            let most = if uma_feed { UMA_FEED_MAX.min(crate::perf1::feed_graphics_max()) } else { crate::perf1::feed_graphics_max() };
+            if on_graphics && copies.iter().map(|c| c.len).sum::<u64>() > most {
                 crate::perf1::graphics_fell_back();
                 on_graphics = false;
             }
@@ -10191,7 +10302,7 @@ impl Host {
         if !behind {
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS {
+        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + if self.uma { UMA_SWEEP_MS } else { SWEEP_SETTLE_MS } {
             // Run sweep without draining the GPU pipeline: stage::sweep and
             // shadow::let_go_idle guard in-flight resources via IDLE_FRAMES,
             // refcounts, and deferred retirement (`retire_release`).
@@ -13599,12 +13710,27 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
+/// The most bytes of copies a unified memory host's submission puts on the
+/// graphics queue by default (upstream 3df281f).
+const UMA_FEED_MAX: u64 = 512 << 10;
+
+/// Whether a unified memory host under Wine takes a third back buffer while
+/// frame generation runs or is asked for, with `LARP_PERF3_BUFFERS3` unset
+/// (upstream 3df281f: no stalls acquiring a back buffer on a Legion Go 2).
+fn uma_frame_generation_buffers() -> bool {
+    on_wine()
+        && is_uma_if_ready()
+        && crate::perf3::buffers3_asked().is_none()
+        && (crate::dlssfg::generated_each() > 0
+            || std::env::var("LARP_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
+}
+
 /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
 /// frame generation owns it (`crate::slfg::buffers`).
 fn buffers() -> u32 {
     if crate::slfg::ready() {
         crate::slfg::buffers()
-    } else if crate::perf3::buffers3() {
+    } else if crate::perf3::buffers3() || uma_frame_generation_buffers() {
         // `LARP_PERF3_BUFFERS3`: one more, so a present finds a free buffer
         // while two are still queued for the screen.
         3
@@ -13836,7 +13962,9 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
-            self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            self.intervals.push(us);
+            crate::watch::note_frame_us(u64::from(us));
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -15244,6 +15372,20 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x10de)
+    }
+
+    /// Whether the host device has unified memory (an APU or integrated
+    /// GPU): D3D12's architecture query, `LARP_UMA=1/0`, or under Wine an
+    /// AMD or Intel adapter with at most 4 GiB of its own memory and at least
+    /// twice that shared ([`uma_from`]). Never on a discrete NVIDIA card.
+    pub(crate) fn is_uma(&self) -> bool {
+        self.uma
+    }
+
+    /// Whether that unified memory is cache coherent.
+    #[allow(dead_code)]
+    pub(crate) fn is_cache_coherent_uma(&self) -> bool {
+        self.cache_coherent_uma
     }
 
     /// Whether the host GPU adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).

@@ -78,6 +78,21 @@ pub(crate) fn feed_graphics() -> bool {
     )
 }
 
+/// `LARP_PERF1_FEED_GRAPHICS` as set (`None`: unset or not a switch value);
+/// a unified memory host feeds the graphics queue by default when unset.
+pub(crate) fn feed_graphics_asked() -> Option<bool> {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    *ASKED.get_or_init(|| asked_switch(std::env::var("LARP_PERF1_FEED_GRAPHICS").ok().as_deref()))
+}
+
+/// A switch's value as set: `Some(on)` for `1`/`on`/`true`/`yes` or
+/// `0`/`off`/`false`/`no`, else `None`.
+pub(crate) fn asked_switch(value: Option<&str>) -> Option<bool> {
+    let v = value?;
+    let on = parse_switch(Some(v), true);
+    (on == parse_switch(Some(v), false)).then_some(on)
+}
+
 /// The most bytes of copies a submission puts on the graphics queue
 /// (`LARP_PERF1_FEED_GRAPHICS_MAX_KB`, 8192).
 pub(crate) fn feed_graphics_max() -> u64 {
