@@ -39,8 +39,10 @@ Checks (release design 2026-12-07, section 4):
   zip       (with --zip) the zip holds exactly the package's files, with
             the same bytes.
   names     no file names the game or its publisher or developer: the
-            title in any spelling (full, short, with or without a numeral)
-            and the company names, case-insensitive, as whole words, in the
+            title in any spelling (full, short, with or without a numeral,
+            also in paths), its city (pack names), its Microsoft Store
+            product id and the company names, case-insensitive, as whole
+            words, in the
             text files and in the exe's ASCII and UTF-16 strings. The
             package says "an Xbox Series title, from files you supply".
             --names-only runs this check alone over a folder (package.sh
@@ -141,7 +143,13 @@ GAME_NAMES = re.compile(
     + r'|' + _w('tenaq') + _SEP + _w('gursg') + _SEP + _w('nhgb')                 # full title
     + r'|' + _w('ebpxfgne') + r'(?:' + _SEP + r'(?:' + _w('tnzrf') + r'|' + _w('abegu') + r'))?'  # publisher / developer
     + r'|' + _w('gnxr') + r'-?' + _w('gjb') + r'(?:' + _SEP + _w('vagrenpgvir') + r')?'  # its parent ("take two" as two words is plain English)
+    + r'|' + _w('ivpr') + _SEP + _w('pvgl')                                          # its city (DLC/pack names use it)
+    + r'|' + _w('9CYIFFU8849K')                                                      # its Microsoft Store product id
     + r')(?![A-Za-z0-9])')
+# The short form also catches its path spellings (glued, space, '_', '.', '-'
+# before the numeral: D:\Games\<short><6>) and its edition and comparison
+# phrases ("<short> Standard", "<short> <V> style"), since the bare short form
+# is itself a hit.
 
 
 def name_hits(data):

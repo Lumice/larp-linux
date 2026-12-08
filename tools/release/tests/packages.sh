@@ -185,5 +185,25 @@ names_dir() {  # $1 = file content; exit status of --names-only over one planted
 check '--names-only refuses a planted repo file' '! names_dir "Runs $SHORT." && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
 check '--names-only lets plain English pass' 'names_dir "Ops that take two sources; git.gtahub.st; an Xbox Series title, from files you supply."'
 
+# The leak patterns another fork shipped (scout 2026-12-08): its Store id, its
+# city's pack name, the short form in paths and in edition/comparison phrases.
+STORE="$(rot13 '9CYIFFU8849K')"
+CITY="$(rot13 'Ivpr Pvgl')"
+S="$(rot13 'TGN')"
+plant_store() { printf '$StoreId = "%s"\r\n' "$STORE" >> setup.ps1; }
+plant_city() { printf '%s Pack\r\n' "$CITY" >> README-WINDOWS.txt; }
+check 'audit refuses the Store product id in setup.ps1 (Windows)' \
+  'audit_copy name4 plant_store "HIT names: setup.ps1: names the game"'
+check 'audit refuses the city pack name in README-WINDOWS.txt (Windows)' \
+  'audit_copy name5 plant_city "HIT names: README-WINDOWS.txt: names the game"'
+check '--names-only refuses the Store id in lower case' '! names_dir "store id ${STORE,,}" && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
+check '--names-only refuses the city written glued' '! names_dir "pack: ${CITY// /}" && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
+check '--names-only refuses the city with an underscore' '! names_dir "${CITY// /_}_Pack" && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
+for p in 'D:\'"$S"'6' 'D:\Games\'"$S"'6\' "/games/${S}_6/" "$S 6" "${S,,}6.exe" "PC / $S Standard" "$S V style controls"; do
+  check "--names-only refuses '$(rot13 "$p")' (ROT13 shown)" \
+    '! names_dir "$p" && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
+done
+check '--names-only lets "vice versa" and a city with no vice pass' 'names_dir "and vice versa; a city map; ViceHook; vice-president"'
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
