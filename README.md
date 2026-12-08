@@ -113,8 +113,10 @@ usable.
 
 ## Known problems
 
-1. In rare cases, the graphics card stops (a GPU hang). Then the game
-   freezes or closes. Start it again.
+1. In rare cases, the graphics card stops with a "device lost" error (a GPU
+   hang; the log says "device removal"): the game freezes or goes black,
+   then closes. Starting it again works. Please report it
+   with the log (see below).
 2. After a long session, textures can stutter. This version reduces the
    problem more, but it is not yet proven over very long sessions.
    Restarting the game clears it.

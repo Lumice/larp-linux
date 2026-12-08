@@ -187,8 +187,10 @@ Known problems
 
 1. Not tested on Windows at all (see the top of this file).
 2. It likely needs Windows 11: Windows 10 is not expected to work.
-3. In rare cases, the graphics card stops (a GPU hang). Then the game
-   freezes or closes. Start it again.
+3. In rare cases, the graphics card stops with a "device lost" error (a GPU
+   hang; the log says "device removal"): the game freezes or goes black,
+   then closes. Starting it again works. Please report it with the logs
+   zip (see "Report problems" above).
 4. After a long session, textures can stutter. Restarting the game clears
    it.
 
