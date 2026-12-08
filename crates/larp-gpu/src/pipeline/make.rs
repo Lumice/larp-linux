@@ -149,7 +149,8 @@ impl Pending {
         // The driver's compiler crashed on this pipeline before: never made,
         // without waking a worker. Ported from RedHex, from eikkapine/jaxe
         // amd 09023980 (larp #208: amdxc64.dll+0x861b9f).
-        if is_bad_key(&self.key) {
+        // The list is AMD's only (its compiler's crashes): other hosts never read it.
+        if amd_host() && is_bad_key(&self.key) {
             SKIPPED_BAD.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(pipeline = %self.key, shaders = ?self.shaders, "pipeline: not made, the driver's compiler crashed on it before (LARP_WARM_BAD=0: the list is unread)");
             let _ = self.made.set(None);
@@ -2394,7 +2395,9 @@ struct Compile {
 
 impl Compile {
     fn begin(slot: usize, p: &Arc<Pending>) -> Compile {
-        if slot < MAX_SLOTS && guard_on() {
+        // Noted only where the guard is installed (amdxc64.dll loaded): other hosts' workers
+        // take no lock for it.
+        if slot < MAX_SLOTS && guard_installed() {
             let mut jobs = ACTIVE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
             if jobs.len() < MAX_SLOTS {
                 jobs.resize(MAX_SLOTS, None);
@@ -2466,6 +2469,11 @@ fn guard_start() {
 /// before the handler is added, read by the handler without a lock.
 static AMDXC_BASE: AtomicU64 = AtomicU64::new(0);
 static AMDXC_END: AtomicU64 = AtomicU64::new(0);
+
+/// Whether [`guard_start`] installed the guard (AMD's compiler is in the process).
+fn guard_installed() -> bool {
+    AMDXC_END.load(Ordering::Acquire) != 0
+}
 
 /// The range `amdxc64.dll` is mapped at, if it is loaded.
 fn amdxc_range() -> Option<(u64, u64)> {
