@@ -111,6 +111,18 @@ pub fn ask(budget: Option<u64>) {
              (LARP_TRIM_CAP=0; the old ask)"
         );
     }
+    if trim_v2() {
+        tracing::info!(
+            "card memory: where the trim's ask is out of reach of the heaps' free space and every kept texture, \
+             the store is kept, dropped only to hold a floor of free space (LARP_TRIM_V2; 0 restores the v1 trim, \
+             which empties the store then)"
+        );
+    } else {
+        tracing::info!(
+            "card memory: the kept textures' trim empties the store where its ask is out of reach (LARP_TRIM_V2=0; \
+             the v1 trim)"
+        );
+    }
 }
 
 /// Whether the kept textures' trim asks for at most the reserve
@@ -123,6 +135,14 @@ pub(crate) fn trim_capped() -> bool {
 
 fn parse_trim_cap(value: Option<&str>) -> bool {
     !matches!(value.map(str::trim), Some("0" | "off" | "false"))
+}
+
+/// Whether the kept textures' trim keeps the store where its ask is out of
+/// reach (`crate::mips` `trim_goal`): `LARP_TRIM_V2`, read once; on unless
+/// `0`, `off` or `false`.
+pub(crate) fn trim_v2() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| parse_trim_cap(std::env::var("LARP_TRIM_V2").ok().as_deref()))
 }
 
 /// The card's memory as the layer goes by it, in bytes.
@@ -392,9 +412,14 @@ pub(crate) const KEPT_FOUND: usize = 9;
 pub(crate) const NOT_FOUND: usize = 10;
 pub(crate) const MADE_AGAIN: usize = 11;
 /// Looks at which the trim dropped every kept texture and still had less
-/// free space than it asked for.
+/// free space than it went for: its ask, or with `LARP_TRIM_V2` where the
+/// ask is out of reach, the floor (`crate::mips` `trim_goal`).
 pub(crate) const TRIM_SHORT: usize = 12;
-const COUNTS: usize = 13;
+/// Looks at which the trim's ask was more than the heaps' free space and
+/// every kept texture together (counted with the switch on or off; with it
+/// off each is also one of [`TRIM_SHORT`]).
+pub(crate) const OUT_OF_REACH: usize = 13;
+const COUNTS: usize = 14;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -437,7 +462,8 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
          placed {} on 4 KiB, {} MB less than at 64 KiB; changes of named mip textures: {} from a kept texture, {} not \
          kept ({} of them dropped by the trim before: made again); {} looks the trim emptied the store short of its \
-         ask of {} MB free ({})",
+         ask of {} MB free (or of the floor, below) ({}); {} looks the ask was out of reach of the free space and \
+         every kept texture ({})",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -458,6 +484,12 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[TRIM_SHORT],
         mb(f.trim_asked(trim_capped())),
         if trim_capped() { "capped at the reserve" } else { "not capped: LARP_TRIM_CAP=0" },
+        c[OUT_OF_REACH],
+        if trim_v2() {
+            format!("the store kept, held at a floor of {} MB free: LARP_TRIM_V2", mb(crate::mips::trim_floor_now(&f)))
+        } else {
+            "the store emptied: LARP_TRIM_V2=0".to_owned()
+        },
     )
 }
 
