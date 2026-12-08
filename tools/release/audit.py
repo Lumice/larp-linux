@@ -17,7 +17,8 @@ Checks (release design 2026-12-07, section 4):
             third-party DLL (setup.sh fetches those, design D2).
   binaries  only bin/larp.exe is a Windows or ELF binary.
   strings   no private path or id in any file, as ASCII/UTF-8 and as
-            UTF-16LE strings: /home/<name> and /mnt/<name> paths, the
+            UTF-16LE strings, also with '_' read as '/' or '-' (paths
+            made into symbol names): /home/<name> and /mnt/<name> paths, the
             runner's Z:\\ folders, scratch paths, and every pattern of the
             private list (--private, or LARP_AUDIT_PRIVATE).
   text      *.sh: no CRLF, executable, `bash -n` passes.
@@ -85,6 +86,19 @@ PRIVATE_STRINGS = [
 # Printable ASCII with UTF-8 letters kept in place (so a word is seen whole).
 ASCII_RE = re.compile(rb'(?:[\x20-\x7e]|[\xc2-\xf4][\x80-\xbf]{1,3}){4,}')
 UTF16_RE = re.compile(rb'(?:[\x20-\x7e]\x00){4,}')
+
+
+def variants_of(s):
+    """The string, and when it has a '_', the same with each '_' read as '/'
+    and as '-'. Tools that turn a path into a symbol name write every '/',
+    '-' and '.' as '_': dlltool's import libraries for Rust's raw-dylib
+    imports are named after their temporary build path
+    (`_head__mnt_<...>_target_<...>_deps_rustcXXXXXX_<dll>_imports_lib`),
+    and those names stay in the exe's COFF symbol table."""
+    yield s, ''
+    if '_' in s:
+        yield s.replace('_', '/'), " (written with '_' for '/')"
+        yield s.replace('_', '-'), " (written with '_' for '-')"
 
 
 def strings_of(data):
@@ -176,17 +190,18 @@ def audit(root, zip_path=None, setup=None, private=None):
         # strings
         seen = set()
         for s in strings_of(data):
-            for what, rx, allow in patterns:
-                for m in re.finditer(rx, s):
-                    found = m.group()
-                    if any(re.search(a, found) for a in allow):
-                        continue
-                    key = (what, found)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    ctx = s[max(0, m.start() - 30):m.end() + 30]
-                    hit('strings', rel, f'{what}: {found!r} in {ctx!r}')
+            for v, how in variants_of(s):
+                for what, rx, allow in patterns:
+                    for m in re.finditer(rx, v):
+                        found = m.group()
+                        if any(re.search(a, found) for a in allow):
+                            continue
+                        key = (what, found)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        ctx = s[max(0, m.start() - 30):m.end() + 30]
+                        hit('strings', rel, f'{what}{how}: {found!r} in {ctx!r}')
 
         # text
         if rel.endswith('.sh'):

@@ -4,9 +4,10 @@
 #   tools/release/package.sh --exe LARP_EXE --out DIR --private FILE [--version V] [--rev REV] [--no-strip]
 #
 # LARP_EXE  a release larp.exe built from REV (build paths remapped; see the
-#           release design, section 4). Its debug sections are stripped for
-#           the package (x86_64-w64-mingw32-strip --strip-debug) unless
-#           --no-strip; keep the unstripped file for crash symbols.
+#           release design, section 4). Its debug sections and the import
+#           libraries' path-named symbols are stripped for the package
+#           (x86_64-w64-mingw32-strip) unless --no-strip; keep the
+#           unstripped file for crash symbols.
 # DIR       where larp-linux-V/ and larp-linux-V.zip are written. Nothing
 #           there is overwritten: an existing larp-linux-V stops the script.
 # V         the package version (default 1.2.3.1).
@@ -89,7 +90,12 @@ d=open(sys.argv[1],"rb").read(4096)
 o=struct.unpack_from("<I",d,0x3c)[0]
 assert d[o:o+4]==b"PE\0\0"
 print(struct.unpack_from("<I",d,o+8)[0])' "$EXE")"
-  SOURCE_DATE_EPOCH="$PE_TIME" x86_64-w64-mingw32-strip --strip-debug -o "$PKG/bin/larp.exe" "$EXE"
+  # The COFF symbols of Rust's raw-dylib import libraries (dlltool names them
+  # after their temporary build folder, deps/rustcXXXXXX: this machine's path
+  # and a random part in every build) go too. Function names stay, for panic
+  # backtraces.
+  SOURCE_DATE_EPOCH="$PE_TIME" x86_64-w64-mingw32-strip --strip-debug \
+    --wildcard --strip-symbol='*_dll_imports_lib*' -o "$PKG/bin/larp.exe" "$EXE"
 else
   cp "$EXE" "$PKG/bin/larp.exe"
 fi
