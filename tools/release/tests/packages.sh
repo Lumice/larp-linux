@@ -41,7 +41,8 @@ for n in "$NAME" "$WIN_NAME"; do
   check "$n.zip is reproducible" \
     '[[ "$(sha256sum < "$TMP/out1/$n.zip")" == "$(sha256sum < "$TMP/out2/$n.zip")" ]]'
 done
-check 'the audit said PASS for the Windows package' 'grep -q "^audit (windows): 9 files in $WIN_NAME and $WIN_NAME.zip" "$TMP/out1.log" && [[ "$(grep -c "^PASS:" "$TMP/out1.log")" -eq 2 ]]'
+check 'the audit said PASS for the Windows package' 'grep -q "^audit (windows): 9 files in $WIN_NAME and $WIN_NAME.zip" "$TMP/out1.log" && [[ "$(grep -c "^PASS:" "$TMP/out1.log")" -eq 3 ]]'
+check 'the names check passed over the repository text' 'grep -q "^audit (names): [0-9]* files in repo-text" "$TMP/out1.log" && grep -q "^PASS: names$" "$TMP/out1.log"'
 check 'package.sh refuses to overwrite' '! run_package "$TMP/out1"'
 
 W="$TMP/out1/$WIN_NAME"
@@ -155,6 +156,34 @@ check 'audit refuses a download URL that differs from linux/setup.sh' \
   'audit_copy url "sed -i s#release-3.4.20/SDL3#release-3.4.21/SDL3# setup.ps1" "HIT pins: setup.ps1: setup.ps1 downloads https://github.com/libsdl-org/SDL/releases/download/release-3.4.21"'
 check 'audit refuses a Linux file in the Windows package' \
   'audit_copy sh "cp \"$L/play.sh\" play.sh" "HIT files: play.sh: not in the allowlist"'
+
+# The names check: planted names (written ROT13 here, as in audit.py, so this
+# file does not name them either), and plain English it must let pass.
+rot13() { tr 'A-Za-z' 'N-ZA-Mn-za-m' <<< "$1"; }
+SHORT="$(rot13 'TGN IV')"
+FULL="$(rot13 'Tenaq Gursg Nhgb')"
+PUB="$(rot13 'Ebpxfgne Tnzrf')"
+plant_ps1() { printf '# D:\\Games\\%s\r\n' "$SHORT" >> setup.ps1; }
+plant_exe() { printf '\0%s\0' "$PUB" >> bin/larp.exe; }
+plant_readme() { printf '%s\n' "${FULL^^}" >> README.txt; }
+check 'audit refuses the short title in setup.ps1 (Windows)' \
+  'audit_copy name1 plant_ps1 "HIT names: setup.ps1: names the game"'
+check 'audit refuses the publisher in the exe strings (Windows)' \
+  'audit_copy name2 plant_exe "HIT names: bin/larp.exe: names the game"'
+lin_copy() {  # like audit_copy, for the Linux package
+  rm -rf "$TMP/lplant"; cp -a "$L" "$TMP/lplant"
+  (cd "$TMP/lplant" && eval "$2")
+  python3 -I "$REPO/tools/release/audit.py" "$TMP/lplant" --private "$TMP/private.txt" > "$TMP/lplant.log" 2>&1 && return 1
+  grep -q "$3" "$TMP/lplant.log"
+}
+check 'audit refuses the full title in README.txt (Linux, upper case)' \
+  'lin_copy name3 plant_readme "HIT names: README.txt: names the game"'
+names_dir() {  # $1 = file content; exit status of --names-only over one planted file
+  rm -rf "$TMP/ndir"; mkdir -p "$TMP/ndir/docs"; printf '%s\n' "$1" > "$TMP/ndir/docs/planted.md"
+  python3 -I "$REPO/tools/release/audit.py" "$TMP/ndir" --names-only > "$TMP/ndir.log" 2>&1
+}
+check '--names-only refuses a planted repo file' '! names_dir "Runs $SHORT." && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
+check '--names-only lets plain English pass' 'names_dir "Ops that take two sources; git.gtahub.st; an Xbox Series title, from files you supply."'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

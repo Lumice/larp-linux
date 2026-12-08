@@ -3,6 +3,7 @@
 
   audit.py PKG_DIR --private FILE [--zip ZIP] [--setup SETUP] [--kind linux|windows]
            [--linux-setup linux/setup.sh]
+  audit.py --names-only DIR      (only the names check, over every file in DIR)
 
 PKG_DIR is the unpacked package (the folder that holds README.txt, or
 README-WINDOWS.txt for the Windows package; --kind, by default the one whose
@@ -37,7 +38,15 @@ Checks (release design 2026-12-07, section 4):
             Agility SDK, which this larp.exe does not use on Windows).
   zip       (with --zip) the zip holds exactly the package's files, with
             the same bytes.
+  names     no file names the game or its publisher or developer: the
+            title in any spelling (full, short, with or without a numeral)
+            and the company names, case-insensitive, as whole words, in the
+            text files and in the exe's ASCII and UTF-16 strings. The
+            package says "an Xbox Series title, from files you supply".
+            --names-only runs this check alone over a folder (package.sh
+            uses it for the repository's own text files at REV).
 """
+import codecs
 import argparse
 import hashlib
 import os
@@ -118,6 +127,34 @@ PRIVATE_STRINGS = [
 ]
 # /home/abuild/rpmbuild/BUILD/mingw64-...: openSUSE's public build path of the
 # MinGW runtime and libstdc++ linked into larp.exe (assert strings).
+
+# The names check (public). The words are kept ROT13-encoded so that this
+# file does not name them itself: decode with codecs.decode(w, 'rot13').
+def _w(s):
+    return codecs.decode(s, 'rot13')
+
+
+_SEP = r'[\s._-]*'
+GAME_NAMES = re.compile(
+    r'(?i)(?<![A-Za-z0-9])(?:'
+    + _w('tgn') + r'(?:' + _SEP + r'(?:vi|iv|v|6|5|' + _w('bayvar') + r'))?'   # short form, with a numeral
+    + r'|' + _w('tenaq') + _SEP + _w('gursg') + _SEP + _w('nhgb')                 # full title
+    + r'|' + _w('ebpxfgne') + r'(?:' + _SEP + r'(?:' + _w('tnzrf') + r'|' + _w('abegu') + r'))?'  # publisher / developer
+    + r'|' + _w('gnxr') + r'-?' + _w('gjb') + r'(?:' + _SEP + _w('vagrenpgvir') + r')?'  # its parent ("take two" as two words is plain English)
+    + r')(?![A-Za-z0-9])')
+
+
+def name_hits(data):
+    """(found, context) for each distinct name in the file's strings."""
+    seen = set()
+    for s in strings_of(data):
+        for m in GAME_NAMES.finditer(s):
+            found = m.group()
+            if found.lower() in seen:
+                continue
+            seen.add(found.lower())
+            yield found, s[max(0, m.start() - 30):m.end() + 30]
+
 
 # Printable ASCII with UTF-8 letters kept in place (so a word is seen whole).
 ASCII_RE = re.compile(rb'(?:[\x20-\x7e]|[\xc2-\xf4][\x80-\xbf]{1,3}){4,}')
@@ -257,6 +294,10 @@ def audit(root, zip_path=None, setup=None, private=None, kind='linux', linux_set
                         ctx = s[max(0, m.start() - 30):m.end() + 30]
                         hit('strings', rel, f'{what}{how}: {found!r} in {ctx!r}')
 
+        # names
+        for found, ctx in name_hits(data):
+            hit('names', rel, f'names the game or its publisher: {found!r} in {ctx!r}')
+
         # text
         if rel.endswith('.sh'):
             if b'\r' in data:
@@ -368,9 +409,22 @@ def audit(root, zip_path=None, setup=None, private=None, kind='linux', linux_set
     return files, hits
 
 
+def names_only(root):
+    files = [r for r in files_of(root) if os.path.isfile(os.path.join(root, r))]
+    hits = []
+    for rel in files:
+        with open(os.path.join(root, rel), 'rb') as f:
+            data = f.read()
+        for found, ctx in name_hits(data):
+            hits.append(f'HIT names: {rel}: names the game or its publisher: {found!r} in {ctx!r}')
+    return files, hits
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('pkg')
+    ap.add_argument('--names-only', action='store_true',
+                    help='run only the names check over every file in the folder')
     ap.add_argument('--zip')
     ap.add_argument('--setup', help='the setup to read the pinned hashes from (default: the package\'s '
                     'linux/setup.sh, or setup.ps1 for the Windows package)')
@@ -383,6 +437,16 @@ def main():
     if not os.path.isdir(a.pkg):
         print(f'audit: {a.pkg} is not a folder', file=sys.stderr)
         return 2
+    if a.names_only:
+        files, hits = names_only(a.pkg)
+        print(f'audit (names): {len(files)} files in {os.path.basename(os.path.normpath(a.pkg))}')
+        for h in hits:
+            print(h)
+        if hits:
+            print(f'REFUSED: {len(hits)} problem(s)')
+            return 1
+        print('PASS: names')
+        return 0
     kind = a.kind or ('windows' if os.path.isfile(os.path.join(a.pkg, 'setup.ps1')) else 'linux')
     setup = a.setup or os.path.join(a.pkg, *(['setup.ps1'] if kind == 'windows' else ['linux', 'setup.sh']))
     files, hits = audit(a.pkg, a.zip, setup, a.private, kind, a.linux_setup)
@@ -393,7 +457,7 @@ def main():
     if hits:
         print(f'REFUSED: {len(hits)} problem(s)')
         return 1
-    print('PASS: files, binaries, strings, text, sums, licence, pins' + (', zip' if a.zip else ''))
+    print('PASS: files, binaries, strings, names, text, sums, licence, pins' + (', zip' if a.zip else ''))
     return 0
 
 

@@ -28,8 +28,11 @@
 #     README-WINDOWS.txt LICENSE THIRD-PARTY.txt SHA256SUMS larp-options.ini
 #     setup.ps1 setup.bat play.bat bin/larp.exe
 #   Its text files get CRLF line ends here (the repository keeps them LF).
-# tools/release/audit.py runs over each folder and zip; any problem it
-# reports deletes the attempt and the script exits 1. Nothing is uploaded.
+# tools/release/audit.py runs over each folder and zip, and its names
+# check (--names-only) over the repository's own text files at REV
+# (READMEs, docs, launcher and release texts, locales; not code); any
+# problem it reports deletes the attempt and the script exits 1. Nothing is
+# uploaded.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -166,7 +169,20 @@ PY
 seal "$PKG"
 seal "$WIN_PKG"
 
+# The repository's own text at REV (everything but the code in crates/,
+# apps/ and shaders/): no file there may name the game either.
+REPO_TEXT="$STAGE/repo-text"
+mkdir -p "$REPO_TEXT"
+git -C "$REPO" ls-tree -r --name-only "$COMMIT" \
+  | grep -Ev '^(crates|apps|shaders)/' \
+  | grep -E '\.(md|txt|ini|sh|ps1|bat|cmd|env|ya?ml|json|toml)$|(^|/)[A-Z][A-Z-]*$' \
+  | while IFS= read -r src; do
+      mkdir -p "$REPO_TEXT/$(dirname "$src")"
+      git -C "$REPO" show "$COMMIT:$src" > "$REPO_TEXT/$src"
+    done
+
 refused=0
+python3 -I "$REPO/tools/release/audit.py" "$REPO_TEXT" --names-only || refused=1
 python3 -I "$REPO/tools/release/audit.py" "$PKG" --zip "$STAGE/$NAME.zip" --private "$PRIVATE" || refused=1
 # The Windows package's pins and URLs are checked against the Linux package's setup.sh.
 python3 -I "$REPO/tools/release/audit.py" "$WIN_PKG" --zip "$STAGE/$WIN_NAME.zip" --private "$PRIVATE" \
