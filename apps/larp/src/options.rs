@@ -463,6 +463,7 @@ fn host(fake_vram: Option<u64>) -> Host {
 /// What `larp run` takes from the options: the preset's console and
 /// budgets, used where the command line and the F10 menu give none.
 pub struct Applied {
+    pub preset: Preset,
     pub console: Console,
     pub card_budget: Option<u64>,
     pub stream_budget: Option<u64>,
@@ -501,7 +502,7 @@ pub fn apply() -> Applied {
     for (key, value) in &plan.title_defaults {
         larp_hle::settings::preset_default(key, value);
     }
-    Applied { console: plan.row.console, card_budget: plan.row.card_budget, stream_budget: plan.row.stream_budget }
+    Applied { preset: plan.preset, console: plan.row.console, card_budget: plan.row.card_budget, stream_budget: plan.row.stream_budget }
 }
 
 /// Whether `var` is one of the F10 menu's start options (`larp_hle`

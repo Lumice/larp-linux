@@ -92,13 +92,39 @@ pub(crate) fn class(pool: Pool) -> Class {
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
+/// Where the launch's budget came from, as the lines that name it say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetFrom {
+    /// `larp run --card-budget`.
+    CommandLine,
+    /// The F10 menu's start options.
+    Menu,
+    /// A preset of `larp-options.ini` (`auto` or named there), by name.
+    Preset(&'static str),
+}
+
+impl BudgetFrom {
+    fn label(self) -> String {
+        match self {
+            BudgetFrom::CommandLine => "--card-budget".to_owned(),
+            BudgetFrom::Menu => "the F10 menu's".to_owned(),
+            BudgetFrom::Preset(name) => format!("the {name} preset's"),
+        }
+    }
+}
+
+/// Where [`ASKED`] came from.
+static ASKED_FROM: Mutex<BudgetFrom> = Mutex::new(BudgetFrom::CommandLine);
+
 /// The launch names a budget of the card's memory (`larp run
-/// --card-budget`), in bytes: it takes the place of the system's where it
-/// is lower. Call before the title runs.
-pub fn ask(budget: Option<u64>) {
-    ASKED.store(budget.unwrap_or(0), Relaxed);
-    if let Some(b) = budget {
-        tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);
+/// --card-budget`, the F10 menu or a preset), in bytes, with where it came
+/// from: it takes the place of the system's where it is lower. Call before
+/// the title runs.
+pub fn ask(budget: Option<(u64, BudgetFrom)>) {
+    ASKED.store(budget.map_or(0, |(b, _)| b), Relaxed);
+    if let Some((b, from)) = budget {
+        *ASKED_FROM.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = from;
+        tracing::info!("card memory: budget {} MB ({}); the lower of it and the system's holds", b >> 20, from.label());
     }
     if trim_capped() {
         tracing::info!(
@@ -466,7 +492,11 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          every kept texture ({})",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget < f.system {
+            format!(" ({})", ASKED_FROM.lock().unwrap_or_else(std::sync::PoisonError::into_inner).label())
+        } else {
+            String::new()
+        },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -495,9 +525,17 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHARE_UNDER, budget_of, share_under};
+    use super::{BudgetFrom, SHARE_UNDER, budget_of, share_under};
 
     const MB: u64 = 1 << 20;
+
+    /// The budget's lines name where it came from, not always the flag.
+    #[test]
+    fn the_budget_names_its_source() {
+        assert_eq!(BudgetFrom::CommandLine.label(), "--card-budget");
+        assert_eq!(BudgetFrom::Menu.label(), "the F10 menu's");
+        assert_eq!(BudgetFrom::Preset("12gb").label(), "the 12gb preset's");
+    }
 
     #[test]
     fn the_budget_is_the_lower_of_the_systems_and_the_launchs() {

@@ -12,7 +12,7 @@ pub fn run(
     console: Option<Console>,
     preset_console: Console,
     stream_budget: Option<u64>,
-    card_budget: Option<u64>,
+    card_budget: Option<(u64, larp_hle::cardmem::BudgetFrom)>,
     title_args: &[String],
 ) -> Result<()> {
     use std::sync::Arc;
@@ -104,7 +104,7 @@ pub fn run(
         Console::SeriesS => larp_hle::console::Console::SeriesS,
     });
     println!("console        {}", larp_hle::console::current().name());
-    larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
+    larp_hle::cardmem::ask(card_budget.map(|(mb, from)| (mb << 20, from)));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());

@@ -255,12 +255,19 @@ fn main() -> Result<()> {
             let host = execute.then(host_name::apply);
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
+            let card_from_command_line = card_budget.is_some();
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
             // Then `larp-options.ini` and its preset, where neither the
             // environment, the command line nor the menu says it.
             let preset = options::apply();
             let stream_budget = stream_budget.or(preset.stream_budget);
-            let card_budget = card_budget.or(preset.card_budget);
+            // With where it came from, for the card memory's lines.
+            use larp_hle::cardmem::BudgetFrom;
+            let card_budget = match card_budget {
+                Some(mb) if card_from_command_line => Some((mb, BudgetFrom::CommandLine)),
+                Some(mb) => Some((mb, BudgetFrom::Menu)),
+                None => preset.card_budget.map(|mb| (mb, BudgetFrom::Preset(preset.preset.name()))),
+            };
             // Decided here, before any thread-local value is made.
             tracing::info!("{}", larp_core::tls::describe());
             if let Some(host) = host {
