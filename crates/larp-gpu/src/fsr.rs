@@ -276,8 +276,32 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
+    let mut override_desc = std::env::var("LARP_FSR_VERSION")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .and_then(|want| {
+            ffx::versions(library, ffx::CREATE_UPSCALE)
+                .into_iter()
+                .find(|(_, name)| name == &want || name.starts_with(&format!("{want}.")))
+                .map(|(id, name)| {
+                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version (LARP_FSR_VERSION)");
+                    ffx::OverrideVersion {
+                        header: Header::new(ffx::OVERRIDE_VERSION),
+                        version_id: id,
+                    }
+                })
+        });
     if version.is_some() {
+        // The version description's link first, then the backend's to it
+        // (written through the place after the raw link was taken, the
+        // first was never read by the compiler's count).
+        if let Some(ref mut ov) = override_desc {
+            version_desc.header.next = &mut ov.header;
+        }
         backend.header.next = &mut version_desc.header;
+    } else if let Some(ref mut ov) = override_desc {
+        backend.header.next = &mut ov.header;
     }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },

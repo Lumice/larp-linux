@@ -66,6 +66,12 @@ fn merge_name(m: Merge) -> &'static str {
 }
 
 /// `LARP_PERF3_BUFFERS3` (off).
+/// `LARP_PERF3_BUFFERS3` as set (`None`: unset or not a switch value).
+pub(crate) fn buffers3_asked() -> Option<bool> {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    *ASKED.get_or_init(|| crate::perf1::asked_switch(std::env::var("LARP_PERF3_BUFFERS3").ok().as_deref()))
+}
+
 pub(crate) fn buffers3() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

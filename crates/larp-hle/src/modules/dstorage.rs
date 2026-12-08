@@ -505,6 +505,8 @@ fn scheduler() -> Option<&'static Scheduler> {
     STARTED.call_once(|| {
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
         let default_workers = dstorage_workers_for(total_ram_gib(), parallelism);
+        // (3df281f) A unified memory host (APU): at most 4.
+        let default_workers = if larp_gpu::host_is_uma() { default_workers.min(4) } else { default_workers };
         let workers = std::env::var("LARP_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()

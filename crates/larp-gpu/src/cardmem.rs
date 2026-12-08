@@ -367,6 +367,16 @@ pub(crate) fn share_pool() -> bool {
     if let Some(&share) = BY_BUDGET.get() {
         return share;
     }
+    if crate::host::is_uma_if_ready() {
+        // (3df281f) An APU's card memory is the system's: the copies share.
+        return *BY_BUDGET.get_or_init(|| {
+            tracing::info!(
+                "card memory: the alias pool's host copies share memory (a unified memory host; \
+                 LARP_ALIAS_SHARE=1/0 says it for the run)"
+            );
+            true
+        });
+    }
     let asked = ASKED.load(Relaxed);
     let system = figures().map(|f| f.system);
     let Some(budget) = budget_of(system, asked) else {
