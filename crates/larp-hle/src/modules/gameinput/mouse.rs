@@ -3484,7 +3484,7 @@ mod tests {
     }
 
     #[test]
-    fn classic_preset_flies_with_upstream_gta_vi_keys_and_the_numpad() {
+    fn classic_preset_flies_with_upstream_keys_and_the_numpad() {
         let b = build_bindings(&preset_map(Profile::Classic));
         let f = &b.flight;
         // Throttle: Num+ / Num- (LMB / RMB are the throttle triggers themselves).
@@ -3564,7 +3564,7 @@ mod tests {
     }
 
     #[test]
-    fn pilot_seat_keys_map_to_gta_vi_pad_flight_controls() {
+    fn pilot_seat_keys_map_to_pad_flight_controls() {
         let b = build_bindings(&preset_map(Profile::Classic));
         // Each action by its upstream key and by its numpad key: the same pad input.
         // W / Num8 nose down (stick forward), S / Num5 nose up (stick back): no throttle.

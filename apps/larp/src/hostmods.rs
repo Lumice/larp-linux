@@ -227,7 +227,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_dll_loads_or_says_why_not() {
-        let title = Path::new(r"Z:\game\game_scarlett_master.exe");
+        let title = Path::new(r"Z:\title\game_scarlett_master.exe");
         // a DLL without the hosted-start export: loaded, nothing called
         let got = host::load(Path::new("version.dll"), 0x1_4000_0000, 0x1000, title);
         assert!(got.starts_with("loaded at ") && !got.contains("victory_on_title_mapped"), "{got}");

@@ -3,6 +3,8 @@
 
   audit.py PKG_DIR --private FILE [--zip ZIP] [--setup SETUP] [--kind linux|windows]
            [--linux-setup linux/setup.sh]
+  audit.py --tree DIR --private FILE
+                                 (the names and strings checks over every file in DIR)
   audit.py --names-only DIR      (only the names check, over every file in DIR)
 
 PKG_DIR is the unpacked package (the folder that holds README.txt, or
@@ -45,8 +47,13 @@ Checks (release design 2026-12-07, section 4):
             words, in the
             text files and in the exe's ASCII and UTF-16 strings. The
             package says "an Xbox Series title, from files you supply".
-            --names-only runs this check alone over a folder (package.sh
-            uses it for the repository's own text files at REV).
+            --names-only runs this check alone over a folder.
+  tree      (--tree) the names and strings checks over every file of a
+            folder: package.sh exports the whole repository at REV there
+            (code in crates/ and apps/, docs, tests, scripts, release
+            texts), so no source file names the game or a private path,
+            id or name either. TREE_OK below lists the few matches that
+            are not private, each for one file.
 """
 import codecs
 import argparse
@@ -130,6 +137,15 @@ PRIVATE_STRINGS = [
 # /home/abuild/rpmbuild/BUILD/mingw64-...: openSUSE's public build path of the
 # MinGW runtime and libstdc++ linked into larp.exe (assert strings).
 
+# The tree check's allowlist: (repository path, regex over the whole match,
+# why it is not private). Only that file, only those matches.
+TREE_OK = [
+    ('tools/release/audit.py', r'^(/tmp/claude|\.claude/)$',
+     "the strings check's own scratch-path pattern above"),
+    ('crates/larp-hle/src/modules/xstore.rs', r'^(is_)?trial_(owned_by_this_user|seconds_remaining|unique_id)$',
+     "the Store licence's public field names (XStoreGameLicense)"),
+]
+
 # The names check (public). The words are kept ROT13-encoded so that this
 # file does not name them itself: decode with codecs.decode(w, 'rot13').
 def _w(s):
@@ -180,6 +196,24 @@ def variants_of(s):
     if '_' in s:
         yield s.replace('_', '/'), " (written with '_' for '/')"
         yield s.replace('_', '-'), " (written with '_' for '-')"
+
+
+def string_hits(data, patterns, ok=()):
+    """(what, how, found, context) for each distinct private match in the
+    file's strings; matches the allow regexes (or ok) accept are skipped."""
+    seen = set()
+    for s in strings_of(data):
+        for v, how in variants_of(s):
+            for what, rx, allow in patterns:
+                for m in re.finditer(rx, v):
+                    found = m.group()
+                    if any(re.search(a, found) for a in list(allow) + list(ok)):
+                        continue
+                    key = (what, found)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    yield what, how, found, s[max(0, m.start() - 30):m.end() + 30]
 
 
 def strings_of(data):
@@ -287,20 +321,8 @@ def audit(root, zip_path=None, setup=None, private=None, kind='linux', linux_set
             hit('binaries', rel, 'a Windows or ELF binary')
 
         # strings
-        seen = set()
-        for s in strings_of(data):
-            for v, how in variants_of(s):
-                for what, rx, allow in patterns:
-                    for m in re.finditer(rx, v):
-                        found = m.group()
-                        if any(re.search(a, found) for a in allow):
-                            continue
-                        key = (what, found)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        ctx = s[max(0, m.start() - 30):m.end() + 30]
-                        hit('strings', rel, f'{what}{how}: {found!r} in {ctx!r}')
+        for what, how, found, ctx in string_hits(data, patterns):
+            hit('strings', rel, f'{what}{how}: {found!r} in {ctx!r}')
 
         # names
         for found, ctx in name_hits(data):
@@ -428,11 +450,34 @@ def names_only(root):
     return files, hits
 
 
+def tree(root, private):
+    """The names and strings checks over every file under root (the
+    repository at a revision), with TREE_OK's per-file exceptions."""
+    hits = []
+    extra = private_patterns(private)
+    if not extra:
+        hits.append(f'HIT strings: {private or "(none)"}: the private pattern list is missing, unreadable or empty (--private)')
+        extra = []
+    patterns = PRIVATE_STRINGS + extra
+    files = [r for r in files_of(root) if os.path.isfile(os.path.join(root, r))]
+    for rel in files:
+        with open(os.path.join(root, rel), 'rb') as f:
+            data = f.read()
+        ok = [rx for path, rx, _ in TREE_OK if path == rel]
+        for what, how, found, ctx in string_hits(data, patterns, ok):
+            hits.append(f'HIT strings: {rel}: {what}{how}: {found!r} in {ctx!r}')
+        for found, ctx in name_hits(data):
+            hits.append(f'HIT names: {rel}: names the game or its publisher: {found!r} in {ctx!r}')
+    return files, hits
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('pkg')
     ap.add_argument('--names-only', action='store_true',
                     help='run only the names check over every file in the folder')
+    ap.add_argument('--tree', action='store_true',
+                    help='run the names and strings checks over every file in the folder (the repository)')
     ap.add_argument('--zip')
     ap.add_argument('--setup', help='the setup to read the pinned hashes from (default: the package\'s '
                     'linux/setup.sh, or setup.ps1 for the Windows package)')
@@ -454,6 +499,16 @@ def main():
             print(f'REFUSED: {len(hits)} problem(s)')
             return 1
         print('PASS: names')
+        return 0
+    if a.tree:
+        files, hits = tree(a.pkg, a.private)
+        print(f'audit (tree): {len(files)} files in {os.path.basename(os.path.normpath(a.pkg))}')
+        for h in hits:
+            print(h)
+        if hits:
+            print(f'REFUSED: {len(hits)} problem(s)')
+            return 1
+        print('PASS: names, strings')
         return 0
     kind = a.kind or ('windows' if os.path.isfile(os.path.join(a.pkg, 'setup.ps1')) else 'linux')
     setup = a.setup or os.path.join(a.pkg, *(['setup.ps1'] if kind == 'windows' else ['linux', 'setup.sh']))

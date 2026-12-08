@@ -430,7 +430,7 @@ fn keep_drawn_pipelines_enabled() -> bool {
     })
 }
 
-/// Our `LARP_KEEP_DRAWN` (from linux-stutter1 e9ce1a3, where it was opt-in):
+/// Our `LARP_KEEP_DRAWN` (first written as an opt-in switch):
 /// on v1.2.0 upstream's drawn-pipeline residency (0ef11a7) is on by
 /// default, so unset, `1` (or on/true/yes) keep it on; `0` (off/false/no)
 /// turns it off as `LARP_KEEP_DRAWN_PIPELINES=0` does, and `record` too
@@ -439,8 +439,8 @@ fn keep_drawn_switch(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "record"))
 }
 
-/// The caps on drawn-pipeline residency (ours, from linux-stutter1
-/// e9ce1a3): at most `max` of the noted keys, the first noted first, and
+/// The caps on drawn-pipeline residency (ours): at most `max` of the
+/// noted keys, the first noted first, and
 /// none more once the kept ones' blobs reach `mb` MB (a kept pipeline holds
 /// about its blob's size of host memory). 0: no cap.
 ///

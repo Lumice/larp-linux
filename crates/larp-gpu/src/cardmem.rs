@@ -205,9 +205,9 @@ impl Figures {
     /// asks for more than dropping kept textures can free, since a dropped
     /// texture frees a piece inside its heap and the use falls only when a
     /// whole heap empties: the trim then empties the store at every frame
-    /// (`victory-trial/triage/cardmem-growth-20261208.md`). Capped, the
-    /// heaps are held at the reserve's free space, which the next textures
-    /// take, and the rest is kept.
+    /// while the use stays past the target. Capped, the heaps are held at
+    /// the reserve's free space, which the next textures take, and the rest
+    /// is kept.
     pub(crate) fn trim_asked(&self, capped: bool) -> u64 {
         let asked = self.used.saturating_add(self.reserve()).saturating_sub(self.target());
         if capped { asked.min(self.reserve()) } else { asked }

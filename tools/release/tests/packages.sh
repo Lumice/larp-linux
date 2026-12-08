@@ -28,7 +28,8 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 # A fake exe: "MZ" and some bytes, no private strings.
 printf 'MZ' > "$TMP/larp.exe"
 head -c 4096 /dev/zero >> "$TMP/larp.exe"
-printf 'a test pattern\tZZ-NEVER-IN-A-PACKAGE-ZZ\n' > "$TMP/private.txt"
+# (The regex does not match its own text, so this file passes the tree check.)
+printf 'a test pattern\tZZ-NEVER-IN-A-PACK[A]GE-ZZ\n' > "$TMP/private.txt"
 
 run_package() {
   "$REPO/tools/release/package.sh" --exe "$TMP/larp.exe" --out "$1" --private "$TMP/private.txt" \
@@ -42,7 +43,7 @@ for n in "$NAME" "$WIN_NAME"; do
     '[[ "$(sha256sum < "$TMP/out1/$n.zip")" == "$(sha256sum < "$TMP/out2/$n.zip")" ]]'
 done
 check 'the audit said PASS for the Windows package' 'grep -q "^audit (windows): 9 files in $WIN_NAME and $WIN_NAME.zip" "$TMP/out1.log" && [[ "$(grep -c "^PASS:" "$TMP/out1.log")" -eq 3 ]]'
-check 'the names check passed over the repository text' 'grep -q "^audit (names): [0-9]* files in repo-text" "$TMP/out1.log" && grep -q "^PASS: names$" "$TMP/out1.log"'
+check 'the tree check passed over every file of the repository' 'grep -q "^audit (tree): $(git -C "$REPO" ls-tree -r --name-only "$REV" | wc -l) files in repo-tree$" "$TMP/out1.log" && grep -q "^PASS: names, strings$" "$TMP/out1.log"'
 check 'package.sh refuses to overwrite' '! run_package "$TMP/out1"'
 
 W="$TMP/out1/$WIN_NAME"
@@ -204,6 +205,38 @@ for p in 'D:\'"$S"'6' 'D:\Games\'"$S"'6\' "/games/${S}_6/" "$S 6" "${S,,}6.exe" 
     '! names_dir "$p" && grep -q "HIT names: docs/planted.md" "$TMP/ndir.log"'
 done
 check '--names-only lets "vice versa" and a city with no vice pass' 'names_dir "and vice versa; a city map; ViceHook; vice-president"'
+
+# The tree check (package.sh --tree over the repository at REV) covers code
+# too: planted names, private patterns and paths under crates/ and apps/ are
+# refused, and TREE_OK's exceptions hold only for their own file.
+tree_plant() {  # $1 = repo path, $2 = content; exit status of --tree over a copy of the repository with it
+  rm -rf "$TMP/tree"; mkdir -p "$TMP/tree"
+  git -C "$REPO" archive --format=tar "$REV" | tar -xf - -C "$TMP/tree"
+  mkdir -p "$TMP/tree/$(dirname "$1")"; printf '%s\n' "$2" >> "$TMP/tree/$1"
+  python3 -I "$REPO/tools/release/audit.py" "$TMP/tree" --tree --private "$TMP/tree-private.txt" > "$TMP/tree.log" 2>&1
+}
+printf 'a test pattern\tZZ-NEVER-IN-A-PACK[A]GE-ZZ\na trial pattern\t(?i)TRIAL_[A-Z_]+\n' > "$TMP/tree-private.txt"
+# The planted texts are put together here, so this file's own text matches
+# none of them (it is in the tree the check reads).
+P_PRIV="ZZ-NEVER-IN-A-PACK""AGE-ZZ"
+P_HOME="/ho""me/someone/src"
+P_RUNNER='let p = r"Z:\''game\x.exe";'
+P_TRIAL="trial""_unique_id"
+check '--tree passes the repository as it is' 'tree_plant crates/larp-core/src/planted.rs "// nothing"'
+check '--tree refuses a name in a test fn under crates/' \
+  '! tree_plant crates/larp-hle/src/planted.rs "fn flies_with_${S,,}_vi_keys() {}" && grep -q "HIT names: crates/larp-hle/src/planted.rs" "$TMP/tree.log"'
+check '--tree refuses a private pattern in a comment under crates/' \
+  '! tree_plant crates/larp-gpu/src/planted.rs "/// see $P_PRIV" && grep -q "HIT strings: crates/larp-gpu/src/planted.rs: a test pattern" "$TMP/tree.log"'
+check '--tree refuses a /home path in a doc comment under apps/' \
+  '! tree_plant apps/larp/src/planted.rs "//! built in $P_HOME" && grep -q "HIT strings: apps/larp/src/planted.rs: a /home path" "$TMP/tree.log"'
+check '--tree refuses a runner path in a test under crates/' \
+  '! tree_plant crates/larp-hle/src/planted.rs "$P_RUNNER" && grep -q "HIT strings: crates/larp-hle/src/planted.rs: a runner path" "$TMP/tree.log"'
+check '--tree: the Store licence fields pass only in xstore.rs' \
+  '! tree_plant crates/larp-hle/src/planted.rs "$P_TRIAL" && grep -q "HIT strings: crates/larp-hle/src/planted.rs: a trial pattern" "$TMP/tree.log" && ! grep -q "xstore.rs" "$TMP/tree.log"'
+check '--tree refuses a name in a file with no extension under tests/' \
+  '! tree_plant tests/planted "${S}6" && grep -q "HIT names: tests/planted" "$TMP/tree.log"'
+check '--tree refuses without the private list' \
+  '! python3 -I "$REPO/tools/release/audit.py" "$TMP/tree" --tree > "$TMP/tree.log" 2>&1 && grep -q "private pattern list is missing" "$TMP/tree.log"'
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
