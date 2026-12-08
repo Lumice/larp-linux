@@ -1,0 +1,71 @@
+larp-linux 1.2.3.1 for Windows (experimental): third-party parts
+================================================================
+
+1. In this package
+------------------
+
+bin\larp.exe
+  larp-linux, built from https://github.com/Lumice/larp-linux (tag
+  larp-linux-1.2.3.1). GPL-3.0-or-later (see LICENSE). It is a fork of larp
+  (https://github.com/larpcity/larp), which is a fork of VIctory. It is the
+  same file as bin/larp.exe in the Linux package.
+  larp.exe contains, linked in:
+  - Rust crates. Each crate's licence is in its own source. The list of
+    crates and versions is Cargo.lock in the source code. Most are MIT or
+    Apache-2.0.
+  - D3D12 Memory Allocator (AMD GPUOpen), MIT.
+  - The MinGW-w64 runtime (public domain and ZPL parts) and libstdc++ and
+    libgcc from GCC (GPL-3.0 with the GCC Runtime Library Exception).
+
+setup.ps1, setup.bat, play.bat, larp-options.ini
+  larp-linux, GPL-3.0-or-later. play.bat follows upstream larp's Windows
+  launchers (docs/launchers in the source), GPL-3.0-or-later.
+
+The package contains no DLL from any other project, no game file and no
+shader made from the game.
+
+
+2. Downloaded by setup.ps1
+--------------------------
+
+The setup downloads these files from their makers. It keeps a file only when
+its SHA-256 hash is the one below. The files go to the bin folder of this
+package. Each file is under its maker's licence, not under the GPL. These
+are the same files and hashes as the Linux package's setup.
+
+NVIDIA DLSS 310.9.16 (NVIDIA cards only; NVIDIA RTX SDK licence), to bin\dlss
+  From https://github.com/NVIDIA/DLSS/raw/v310.9.16/lib/Windows_x86_64/rel/
+  d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e  nvngx_dlss.dll
+  b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee  nvngx_dlssd.dll
+  8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7  nvngx_dlssg.dll
+  setup.bat -SkipDlss does not download them.
+
+AMD FidelityFX SDK 2.4.0 signed DLLs (cards other than NVIDIA; the SDK is MIT), to bin\fsr
+  From https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/
+  e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb  amd_fidelityfx_loader_dx12.dll
+  aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace  amd_fidelityfx_upscaler_dx12.dll
+  e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6  amd_fidelityfx_framegeneration_dx12.dll
+  setup.bat -SkipFsr does not download them.
+
+SDL 3.4.20 (zlib licence), to bin\SDL3.dll
+  From https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip
+  Only SDL3.dll is taken from the zip:
+  66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40  SDL3.dll
+  setup.bat -SkipSdl does not download it.
+
+Not downloaded on Windows: d3dcompiler_47.dll (Windows has its own) and
+Microsoft's Agility SDK (this larp.exe does not use it).
+
+
+3. Downloaded only when you ask
+-------------------------------
+
+Upstream larp v1.2.3's replacement shaders (setup.bat -WithShaderReplace), to bin\shader-replace
+  From https://github.com/larpcity/larp/releases/download/v1.2.3/larp-v1.2.3-windows-FULL.zip
+  fe327978f17801c4fb8e0afb344db21d95fe9382c462578db70c8adf6fd37449  larp-v1.2.3-windows-FULL.zip
+  Only its bin/shader-replace folder is taken. The setup hashes each file
+  (the SHA-256 of every file with its path, sorted by path, then the
+  SHA-256 of that list) and keeps the folder only when the result is:
+  8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef08c5979590bb4a04  shader-replace\ (all files)
+  These shaders are made from the game's own shaders. larp-linux does not
+  ship them.

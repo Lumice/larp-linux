@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Audit a larp-linux release package before it is published.
 
-  audit.py PKG_DIR --private FILE [--zip ZIP] [--setup linux/setup.sh]
+  audit.py PKG_DIR --private FILE [--zip ZIP] [--setup SETUP] [--kind linux|windows]
+           [--linux-setup linux/setup.sh]
 
-PKG_DIR is the unpacked package (the folder that holds README.txt). Every
+PKG_DIR is the unpacked package (the folder that holds README.txt, or
+README-WINDOWS.txt for the Windows package; --kind, by default the one whose
+setup the folder has: setup.ps1 = windows). Every
 check below runs; each problem is printed as one "HIT" line. Exit status 0
 when there is none ("PASS"), 1 when there is any ("REFUSED"), 2 on bad
 arguments. tools/release/package.sh refuses to publish on exit status 1.
@@ -21,10 +24,17 @@ Checks (release design 2026-12-07, section 4):
             made into symbol names): /home/<name> and /mnt/<name> paths, the
             runner's Z:\\ folders, scratch paths, and every pattern of the
             private list (--private, or LARP_AUDIT_PRIVATE).
-  text      *.sh: no CRLF, executable, `bash -n` passes.
+  text      *.sh: no CRLF, executable, `bash -n` passes. Windows package:
+            its text files (*.bat, *.ps1, *.txt, *.ini; not LICENSE) are pure
+            ASCII with CRLF line ends, and README-WINDOWS.txt's first line
+            says the package is experimental and untested.
   sums      SHA256SUMS lists every other file once, with its right hash.
   licence   LICENSE is the GPL version 3 text.
-  pins      every SHA-256 setup.sh pins appears in THIRD-PARTY.txt.
+  pins      every SHA-256 setup.sh (Windows: setup.ps1) pins appears in
+            THIRD-PARTY.txt. Windows, with --linux-setup: setup.ps1 pins
+            exactly the SHA-256 values and download URLs that the Linux
+            setup.sh pins (less the Linux-only d3dcompiler_47 update and the
+            Agility SDK, which this larp.exe does not use on Windows).
   zip       (with --zip) the zip holds exactly the package's files, with
             the same bytes.
 """
@@ -52,6 +62,32 @@ ALLOWED = {
 }
 EXECUTABLE = {'play.sh', 'linux/common.sh', 'linux/run.sh', 'linux/setup.sh'}
 BINARY_OK = {'bin/larp.exe'}
+
+# The Windows package (experimental; D1 reversed for Windows only, 2026-12-08).
+ALLOWED_WINDOWS = {
+    'README-WINDOWS.txt',
+    'LICENSE',
+    'THIRD-PARTY.txt',
+    'SHA256SUMS',
+    'larp-options.ini',
+    'setup.ps1',
+    'setup.bat',
+    'play.bat',
+    'bin/larp.exe',
+}
+# Text files that must be pure ASCII with CRLF line ends (Windows PowerShell
+# 5.1 reads a .ps1 without a byte order mark in the ANSI code page; cmd.exe
+# misreads labels in LF-only .bat files).
+WINDOWS_TEXT = re.compile(r'\.(bat|ps1|txt|ini)$')
+# linux/setup.sh pins that do not apply on Windows: the 2013 d3dcompiler_47.dll
+# it recognises (a hash it refuses) and the Windows SDK cab's DLL it puts in
+# its place (Windows has its own d3dcompiler_47.dll).
+LINUX_ONLY_PINS = {
+    'e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4',
+    '3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914',
+}
+# linux/setup.sh variables holding a download URL that setup.ps1 leaves out.
+LINUX_ONLY_URL_VARS = {'AGILITY_URL'}
 
 # (why, regex over the package-relative path, lower case)
 FORBIDDEN_PATHS = [
@@ -146,8 +182,26 @@ def private_patterns(path):
     return out
 
 
-def audit(root, zip_path=None, setup=None, private=None):
+def sh_assignments(text):
+    """NAME='value' / NAME="value" lines of a shell script, with ${NAME}
+    and $NAME read from the ones before (enough for setup.sh's pins)."""
+    values = {}
+    for m in re.finditer(r"""^([A-Z][A-Z0-9_]*)=(?:'([^']*)'|"([^"]*)")\s*$""", text, re.M):
+        name, single, double = m.group(1), m.group(2), m.group(3)
+        if single is not None:
+            values[name] = single
+        else:
+            values[name] = re.sub(r'\$\{?([A-Z][A-Z0-9_]*)\}?', lambda v: values.get(v.group(1), v.group(0)), double)
+    return values
+
+
+def pins_of(text):
+    return set(re.findall(r'(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])', text))
+
+
+def audit(root, zip_path=None, setup=None, private=None, kind='linux', linux_setup=None):
     hits = []
+    allowed = ALLOWED_WINDOWS if kind == 'windows' else ALLOWED
 
     def hit(check, path, what):
         hits.append(f'HIT {check}: {path}: {what}')
@@ -171,9 +225,9 @@ def audit(root, zip_path=None, setup=None, private=None):
                 continue
             if re.search(rx, low):
                 hit('files', rel, why)
-        if rel not in ALLOWED:
+        if rel not in allowed:
             hit('files', rel, 'not in the allowlist')
-    for rel in sorted(ALLOWED - set(files)):
+    for rel in sorted(allowed - set(files)):
         hit('files', rel, 'missing')
 
     for rel in files:
@@ -212,6 +266,17 @@ def audit(root, zip_path=None, setup=None, private=None):
             r = subprocess.run(['bash', '-n', full], capture_output=True, text=True)
             if r.returncode != 0:
                 hit('text', rel, 'bash -n: ' + r.stderr.strip().replace('\n', ' | '))
+        if kind == 'windows' and WINDOWS_TEXT.search(rel.lower()):
+            if any(b > 0x7e or (b < 0x20 and b not in (0x09, 0x0a, 0x0d)) for b in data):
+                hit('text', rel, 'not pure ASCII')
+            if data.count(b'\n') != data.count(b'\r\n') or data.count(b'\r') != data.count(b'\r\n'):
+                hit('text', rel, 'not CRLF line ends throughout')
+            if not data.endswith(b'\r\n'):
+                hit('text', rel, 'no line end at the end')
+            if rel == 'README-WINDOWS.txt':
+                first = data.split(b'\r\n', 1)[0].lower()
+                if b'experimental' not in first or b'untested' not in first:
+                    hit('text', rel, 'its first line does not say experimental and untested')
 
     # sums
     sums_path = os.path.join(root, 'SHA256SUMS')
@@ -249,12 +314,35 @@ def audit(root, zip_path=None, setup=None, private=None):
     if setup and os.path.isfile(setup):
         tp = os.path.join(root, 'THIRD-PARTY.txt')
         third = open(tp, encoding='utf-8').read() if os.path.isfile(tp) else ''
-        pins = set(re.findall(r'(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])', open(setup, encoding='utf-8').read()))
+        setup_text = open(setup, encoding='utf-8').read()
+        pins = pins_of(setup_text)
         # The 2013 d3dcompiler_47.dll setup.sh recognises in order to replace it: a hash it refuses, not a download.
         pins.discard('e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4')
+        name = os.path.basename(setup)
         for p in sorted(pins):
             if p not in third:
-                hit('pins', 'THIRD-PARTY.txt', f'setup.sh pins {p}, which THIRD-PARTY.txt does not list')
+                hit('pins', 'THIRD-PARTY.txt', f'{name} pins {p}, which THIRD-PARTY.txt does not list')
+        if kind == 'windows' and linux_setup:
+            if not os.path.isfile(linux_setup):
+                hit('pins', linux_setup, 'the Linux setup.sh to compare with is missing')
+            else:
+                linux_text = open(linux_setup, encoding='utf-8').read()
+                want = pins_of(linux_text) - LINUX_ONLY_PINS
+                for p in sorted(want - pins):
+                    hit('pins', name, f'linux/setup.sh pins {p}, which {name} does not')
+                for p in sorted(pins - want):
+                    hit('pins', name, f'{name} pins {p}, which linux/setup.sh does not')
+                linux_urls = {v for k, v in sh_assignments(linux_text).items()
+                              if v.startswith('https://') and k not in LINUX_ONLY_URL_VARS}
+                if any('$' in u for u in linux_urls):
+                    hit('pins', 'linux/setup.sh', f'a download URL it could not expand: {sorted(linux_urls)}')
+                ps_urls = set(re.findall(r"'(https://[^'\s]*)'", setup_text))
+                if re.search(r'"https://', setup_text):
+                    hit('pins', name, 'a download URL in double quotes (keep them plain literals)')
+                for u in sorted(linux_urls - ps_urls):
+                    hit('pins', name, f'linux/setup.sh downloads {u}, which {name} does not')
+                for u in sorted(ps_urls - linux_urls):
+                    hit('pins', name, f'{name} downloads {u}, which linux/setup.sh does not')
 
     # zip
     if zip_path:
@@ -284,16 +372,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('pkg')
     ap.add_argument('--zip')
-    ap.add_argument('--setup', help='linux/setup.sh to read the pinned hashes from (default: the package\'s)')
+    ap.add_argument('--setup', help='the setup to read the pinned hashes from (default: the package\'s '
+                    'linux/setup.sh, or setup.ps1 for the Windows package)')
+    ap.add_argument('--kind', choices=['linux', 'windows'],
+                    help='which package (default: windows when the folder has setup.ps1)')
+    ap.add_argument('--linux-setup', help='Windows package: the linux/setup.sh whose pins and URLs setup.ps1 must match')
     ap.add_argument('--private', default=os.environ.get('LARP_AUDIT_PRIVATE'),
                     help='the local list of private patterns (default: $LARP_AUDIT_PRIVATE)')
     a = ap.parse_args()
     if not os.path.isdir(a.pkg):
         print(f'audit: {a.pkg} is not a folder', file=sys.stderr)
         return 2
-    setup = a.setup or os.path.join(a.pkg, 'linux', 'setup.sh')
-    files, hits = audit(a.pkg, a.zip, setup, a.private)
-    print(f'audit: {len(files)} files in {os.path.basename(os.path.normpath(a.pkg))}'
+    kind = a.kind or ('windows' if os.path.isfile(os.path.join(a.pkg, 'setup.ps1')) else 'linux')
+    setup = a.setup or os.path.join(a.pkg, *(['setup.ps1'] if kind == 'windows' else ['linux', 'setup.sh']))
+    files, hits = audit(a.pkg, a.zip, setup, a.private, kind, a.linux_setup)
+    print(f'audit ({kind}): {len(files)} files in {os.path.basename(os.path.normpath(a.pkg))}'
           + (f' and {os.path.basename(a.zip)}' if a.zip else ''))
     for h in hits:
         print(h)

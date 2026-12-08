@@ -20,6 +20,8 @@ can work, but nobody tried this package on them. Reports are welcome.
 
 Windows: this package is for Linux only. On Windows, use upstream larp's own
 release: https://github.com/larpcity/larp/releases
+The release also has an experimental Windows zip of larp-linux. Nobody has
+tested it on Windows; see its README-WINDOWS.txt.
 
 
 What you need
