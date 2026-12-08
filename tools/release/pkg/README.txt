@@ -132,7 +132,8 @@ Known problems
 1. In rare cases, the graphics card stops (a GPU hang). Then the game
    freezes or closes. Start it again.
 2. After a long session, textures can stutter. This version reduces the
-   problem, but it can still happen. Restart the game to stop it.
+   problem more, but it is not yet proven over very long sessions.
+   Restarting the game clears it.
 3. If the game does not start, read ~/.local/share/larp/play.log. Attach
    that file when you report a problem.
 
