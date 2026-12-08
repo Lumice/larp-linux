@@ -143,6 +143,10 @@ own release and compare each file with a pinned hash:
 
      ./linux/setup.sh --with-shader-replace
 
+Upstream reports that these shaders can make the rare "device lost" hang
+more likely on NVIDIA cards (https://github.com/larpcity/larp/pull/3813):
+if you see it, leave them off.
+
 
 Known problems
 --------------

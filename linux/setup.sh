@@ -42,7 +42,9 @@ Options:
   --with-shader-replace
                        fetch upstream larp's compiled replacement shaders (ray traced
                        shadows and reflections) from upstream's own release
-                       (LARP_LINUX_SHADER_REPLACE=1 in linux.env does the same)
+                       (LARP_LINUX_SHADER_REPLACE=1 in linux.env does the same).
+                       Upstream reports they can make the rare "device lost" hang
+                       more likely on NVIDIA; if you see it, leave them off.
   -h, --help           Show this help message
 
 Every download is checked against a SHA-256 pinned in this script. A failed
@@ -449,6 +451,7 @@ case "${WITH_SHADER_REPLACE,,}" in
       rm -rf "$sr_tmp"
       if [[ "$sr_ok" -eq 1 ]]; then
         printf 'shader-replace ready in %s; linux/run.sh uses it.\n' "$LARP_LINUX_SHADER_REPLACE_DIR"
+        printf 'note: upstream reports these shaders can make the rare "device lost" hang more likely on NVIDIA; if you see it, leave them off.\n'
       else
         printf 'warning: could not fetch shader-replace (or its files differ from the pinned ones): Warp runs without it.\n' >&2
       fi

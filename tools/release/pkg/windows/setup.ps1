@@ -51,7 +51,9 @@ Do not download SDL3.dll (Warp then reads pads through XInput).
 .PARAMETER WithShaderReplace
 Also download upstream larp's compiled replacement shaders (ray traced
 shadows and reflections). They are made from the game's own shaders, so
-this package does not contain them. About 134 MB.
+this package does not contain them. About 134 MB. Upstream reports they
+can make the rare "device lost" hang more likely on NVIDIA; if you see it,
+leave them off.
 
 .EXAMPLE
 setup.bat
@@ -483,6 +485,7 @@ try {
             }
             if ($srOk) {
                 Write-Note 'shader-replace ready in bin\shader-replace; larp.exe uses it.'
+                Write-Note 'note: upstream reports these shaders can make the rare "device lost" hang more likely on NVIDIA; if you see it, leave them off.'
             } else {
                 Write-Warn 'could not fetch shader-replace (or its files differ from the pinned ones): Warp runs without it.'
             }

@@ -54,7 +54,10 @@ example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
   from the game's own, so the zip does not carry them. Without them the game
   runs, but ray traced shadows and reflections are missing; the setup can
   download them from upstream's release (`./linux/setup.sh
-  --with-shader-replace`).
+  --with-shader-replace`). Upstream reports that these shaders can make the
+  rare "device lost" hang more likely on NVIDIA cards
+  ([larp PR #3813](https://github.com/larpcity/larp/pull/3813)): if you see
+  it, leave them off.
 - **More detail in the log for bug reports.** A memory line every 30 s, a
   line for each frame longer than 100 ms, and thread stacks when the game
   stalls. On by default. Off: `LARP_MEM_LOG=0` and `LARP_HITCH_LOG_MS=0`
