@@ -11,9 +11,17 @@ use std::path::{Component, Path, PathBuf};
 pub const ROOT_MARKER: &str = ".larp-root";
 
 /// The source tree this binary was compiled from.
+///
+/// A release build sets `LARP_SOURCE_ROOT` at compile time (the same name
+/// it maps the tree to with `--remap-path-prefix`), so that the build
+/// machine's own path is not written into the exe. The marker check
+/// ([`ROOT_MARKER`]) still finds every copy of the source tree.
 fn compiled_workspace_root() -> PathBuf {
-    // crates/larp-core -> workspace root
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    match option_env!("LARP_SOURCE_ROOT") {
+        Some(root) if !root.is_empty() => PathBuf::from(root),
+        // crates/larp-core -> workspace root
+        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
