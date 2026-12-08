@@ -132,6 +132,17 @@ and the F10 menu go first; the title's options it gives can still be changed
 in F10. `larp options --print` says what a run would choose on this host
 (`LARP_FAKE_VRAM_MB` stands in for the adapter's memory there only).
 
+The launcher in `linux/` is upstream's (tag `v1.2.3-linux.1`) with our
+release changes: `setup.sh` fetches DLSS (NVIDIA), FSR (other GPUs) and
+`SDL3.dll` from their vendors and checks each against a pinned SHA-256
+(`--with-shader-replace` also fetches upstream's own replacement shaders; off
+by default); `run.sh` sets no frame cap, upscaler or Reflex itself (the
+options file and F10 do), sets the NVIDIA cache and nvapi switches, reads
+`wayland` from `larp-options.ini`, skips the intro (`--intro` keeps it),
+saves the game path, warns on a Proton older than GE-Proton 11-16, and starts
+through Proton's own script when `umu-run` is missing. `--print-env` shows
+what a start would use. Tests: `linux/tests/*.sh`.
+
 It can be cross-built on Linux for `x86_64-pc-windows-gnu` with mingw-w64
 (`cargo build --release -p larp --target x86_64-pc-windows-gnu`, with `DXC`
 pointing at a `dxc` build). Link libstdc++ and libgcc statically, or put the

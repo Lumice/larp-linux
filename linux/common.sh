@@ -106,6 +106,9 @@ larp_load_config() {
   export LARP_LINUX_CACHE
   export LARP_LINUX_DLSS_DIR="${LARP_LINUX_DLSS_DIR:-$LARP_LINUX_DATA/dlss}"
   export LARP_LINUX_FSR_DIR="${LARP_LINUX_FSR_DIR:-$LARP_LINUX_DATA/fsr}"
+  # larp-linux: setup.sh's SDL3 fetch and the optional shader-replace fetch.
+  export LARP_LINUX_SDL_DIR="${LARP_LINUX_SDL_DIR:-$LARP_LINUX_DATA/sdl3}"
+  export LARP_LINUX_SHADER_REPLACE_DIR="${LARP_LINUX_SHADER_REPLACE_DIR:-$LARP_LINUX_DATA/shader-replace}"
   export LARP_LINUX_LOG="${LARP_LINUX_LOG:-$LARP_LINUX_DATA/play.log}"
 }
 
@@ -237,13 +240,14 @@ larp_detect_gpu() {
   local override="${LARP_LINUX_GPU:-auto}"
   override="${override,,}"
   case "$override" in
-    nvidia|amd)
+    nvidia|amd|intel)
+      # larp-linux: intel too (FSR 3.1 path, untested).
       printf '%s\n' "$override"
       return 0
       ;;
   esac
 
-  local vendor_file vendor has_nvidia=0 has_amd=0
+  local vendor_file vendor has_nvidia=0 has_amd=0 has_intel=0
   for vendor_file in /sys/class/drm/card*/device/vendor; do
     [[ -r "$vendor_file" ]] || continue
     vendor="$(<"$vendor_file")"
@@ -251,6 +255,7 @@ larp_detect_gpu() {
     case "$vendor" in
       0x10de) has_nvidia=1 ;;
       0x1002) has_amd=1 ;;
+      0x8086) has_intel=1 ;;
     esac
   done
 
@@ -258,6 +263,8 @@ larp_detect_gpu() {
     printf 'nvidia\n'
   elif [[ "$has_amd" -eq 1 ]]; then
     printf 'amd\n'
+  elif [[ "$has_intel" -eq 1 ]]; then
+    printf 'intel\n'
   else
     printf 'unknown\n'
   fi
@@ -448,4 +455,151 @@ larp_reexec_in_nix() {
 
   export LARP_IN_NIX_SHELL=1
   exec nix develop "path:$(larp_url_encode_path "$flake_dir")" -c "$script_path" "$@"
+}
+
+# --- larp-linux release additions (Lumice/larp-linux, 2026-12-08) ---------
+# Everything below is ours, not upstream's: the Steam Deck check, the
+# larp-options.ini reader for the launcher's own keys, the Proton version
+# check, the plain-Proton fallback when umu-run is missing, and the hash
+# check of a fetched folder.
+
+# Whether this is a Steam Deck: LARP_LINUX_DECK=0/1 wins; else Steam's own
+# SteamDeck=1; else the board (Valve Jupiter / Galileo).
+larp_is_deck() {
+  case "${LARP_LINUX_DECK:-}" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  [[ "${SteamDeck:-}" == "1" ]] && return 0
+  local vendor="" product=""
+  [[ -r /sys/devices/virtual/dmi/id/board_vendor ]] && vendor="$(</sys/devices/virtual/dmi/id/board_vendor)"
+  [[ -r /sys/devices/virtual/dmi/id/board_name ]] && product="$(</sys/devices/virtual/dmi/id/board_name)"
+  [[ "$vendor" == "Valve" && ( "$product" == "Jupiter" || "$product" == "Galileo" ) ]]
+}
+
+# The value of KEY in an ini file (`key = value ; comment`), lower case;
+# nothing when the file or the key is missing. larp.exe reads the same file
+# for its own keys; the launcher reads only `wayland`.
+larp_ini_value() {
+  local file="$1" key="$2" line k v
+  [[ -r "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%;*}"
+    line="${line%%#*}"
+    [[ "$line" == *=* ]] || continue
+    k="${line%%=*}"
+    v="${line#*=}"
+    k="${k//[[:space:]]/}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    if [[ "${k,,}" == "${key,,}" ]]; then
+      printf '%s\n' "${v,,}"
+    fi
+  done < "$file" | tail -n 1
+}
+
+# One line about the Proton at $1: "ok: ...", "old: ..." or "unknown: ...".
+# GE-Proton before 11-16 crashes RADV once host ray tracing starts (upstream),
+# and GE-Proton 11-15 was the first with the wineserver view-tree fix larp
+# needs on NVIDIA; so GE-Proton 11-16 or newer, or Proton Experimental.
+larp_proton_check() {
+  local dir="$1" name version=""
+  name="${dir%/}"
+  name="${name##*/}"
+  [[ -r "$dir/version" ]] && version="$(tr -d '\r\n' < "$dir/version" 2>/dev/null)"
+  if [[ "$name" =~ ^GE-Proton([0-9]+)-([0-9]+) ]]; then
+    local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+    if ((10#$major > 11 || (10#$major == 11 && 10#$minor >= 16))); then
+      printf 'ok: %s\n' "$name"
+    else
+      printf 'old: %s is older than GE-Proton11-16 (crashes with ray tracing on AMD; may lack the view-tree fix): use GE-Proton11-16 or newer, or Proton Experimental\n' "$name"
+    fi
+  elif [[ "$name" == *Experimental* || "$version" == *experimental* ]]; then
+    printf 'ok: %s\n' "$name"
+  else
+    printf 'unknown: %s (%s) is not a Proton larp-linux was tested with: GE-Proton11-16 or newer, or Proton Experimental, is recommended\n' "$name" "${version:-no version file}"
+  fi
+}
+
+# The first Steam installation folder found (for Proton's
+# STEAM_COMPAT_CLIENT_INSTALL_PATH when it runs without umu-run).
+larp_steam_root() {
+  local root
+  for root in "$HOME/.local/share/Steam" "$HOME/.steam/root" "$HOME/.steam/steam" \
+      "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+    if [[ -d "$root" ]]; then
+      larp_abspath "$root"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# How Windows programs are started in the prefix: "umu-run" (upstream's way),
+# else "proton" (Proton's own script, without the Steam runtime container);
+# LARP_LINUX_LAUNCHER=umu|proton picks one. Needs PROTONPATH for "proton".
+larp_launcher() {
+  case "${LARP_LINUX_LAUNCHER:-auto}" in
+    umu) printf 'umu-run\n'; return 0 ;;
+    proton) printf 'proton\n'; return 0 ;;
+  esac
+  if command -v umu-run >/dev/null 2>&1; then
+    printf 'umu-run\n'
+  else
+    printf 'proton\n'
+  fi
+}
+
+# Runs a Windows command line in the prefix with the launcher above.
+# WINEPREFIX is the compat-data folder (the Wine prefix is $WINEPREFIX/pfx),
+# as umu-run uses it.
+larp_run_in_prefix() {
+  if [[ "$(larp_launcher)" == "umu-run" ]]; then
+    umu-run "$@"
+    return
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'error: neither umu-run nor python3 (for Proton'"'"'s own script) is installed.\n' >&2
+    return 1
+  fi
+  local steam_root
+  steam_root="$(larp_steam_root || true)"
+  if [[ -z "$steam_root" ]]; then
+    # Proton reads the folder only for Steam's client DLLs; any folder will do.
+    steam_root="$LARP_LINUX_DATA/no-steam"
+    mkdir -p "$steam_root"
+  fi
+  mkdir -p "$WINEPREFIX"
+  STEAM_COMPAT_DATA_PATH="$WINEPREFIX" \
+    STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root" \
+    "$PROTONPATH/proton" run "$@"
+}
+
+# SHA-256 over a folder's files: each file's `sha256sum` line, sorted by
+# path (bytes), hashed again. Two folders with the same files and bytes give
+# the same value, whatever zip or copy they came from.
+larp_dir_manifest_sha256() {
+  (cd "$1" && find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum --) |
+    sha256sum | cut -d ' ' -f 1
+}
+
+# Downloads $1 to $2 and checks its SHA-256 ($3). Prints nothing on success;
+# a failed download or another hash leaves nothing at $2 and returns 1.
+larp_fetch_verified() {
+  local url="$1" dest="$2" sum="$3"
+  if [[ -z "$sum" ]]; then
+    printf 'warning: no SHA-256 is pinned for %s: not fetched.\n' "$url" >&2
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'warning: curl is not installed: %s not fetched.\n' "$url" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$dest")"
+  if ! curl -fsSL --retry 3 "$url" -o "$dest.part" \
+      || ! printf '%s  %s\n' "$sum" "$dest.part" | sha256sum -c --status; then
+    rm -f "$dest.part"
+    return 1
+  fi
+  mv "$dest.part" "$dest"
 }
