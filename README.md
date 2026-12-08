@@ -1,7 +1,7 @@
 # Warp
 
-Warp lets you play the Xbox Series version of GTA VI on a Linux PC, through
-Proton (Valve's tool that runs Windows games on Linux). It is a fork of
+Warp lets you play an Xbox Series title, from files you supply, on a Linux
+PC, through Proton (Valve's tool that runs Windows games on Linux). It is a fork of
 [larp](https://github.com/larpcity/larp) by larpcity and its contributors,
 with fixes and settings that we tested on Linux. Like larp, Warp is free
 software under the GPL, version 3 or later.
@@ -61,6 +61,21 @@ example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
   (the stall stacks' switches are in [docs/BUILDING.md](docs/BUILDING.md)).
 - **An experimental Windows zip.** The same `larp.exe` with a Windows setup
   and start script. Nobody has tested it on Windows.
+- **Upstream's fixes for AMD cards, switched on for AMD cards only.** From
+  upstream's AMD test builds: BVH builder fences, first-lane heap indices in
+  pixel shaders, size-query heap indices kept apart (amdxc64 crashes),
+  killed pixels leaving at the kill, coherent views, loop-exit and join-edge
+  forms (register pressure), and pipelines that survive the driver's
+  compiler crashes. Most are on by default on Windows only; under Proton
+  (RADV) the translation stays as before. AMD Anti-Lag 2 is in the F10 menu
+  (off by default; shown on AMD cards only). Handhelds and APUs with
+  unified memory are detected and get fewer pipeline and DirectStorage
+  workers and smaller copy feeds (`LARP_UMA`, `LARP_UMA_SINGLE_COPY`
+  override). Opt-in switches for AMD testers: `LARP_FSR_VERSION`,
+  `LARP_FSR_FG_VERSION`, `LARP_HOST_MAX_WAVE`, `LARP_EVEN_PACING`. NVIDIA
+  cards run as before. We have not tested any of this on AMD hardware. Not
+  carried: upstream's WaveSize(32) on four replacement shaders (the zip has
+  no replacement shaders).
 
 ## Who it's for
 
@@ -73,8 +88,9 @@ example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
 - **Experimental and untested:** Windows. For a Windows build that people
   test on Windows, use [upstream larp's releases](https://github.com/larpcity/larp/releases).
 
-Upstream larp makes separate test builds with fixes for AMD cards; Warp does
-not have those fixes.
+Warp carries upstream's fixes for AMD cards (see the list above), switched
+on for AMD cards only. We have not tested them on AMD hardware, so AMD cards
+stay untested.
 
 ## Install and play
 
@@ -83,7 +99,7 @@ not have those fixes.
 2. In a terminal in that folder, run the setup once: `./linux/setup.sh`.
 3. Start the game and give it the folder of your own copy of the game (the
    one with `game_scarlett_master.exe`):
-   `./play.sh /path/to/the/game/folder`. Warp remembers the folder, so
+   `./play.sh ~/Games/YourGame`. Warp remembers the folder, so
    later you start with `./play.sh` only. You can also add `play.sh` to
    Steam as a non-Steam game.
 

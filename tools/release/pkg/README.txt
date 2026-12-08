@@ -1,7 +1,8 @@
 Warp 1.2.3.1
 ============
 
-Warp runs the Xbox Series version of GTA VI on Linux through Proton.
+Warp runs an Xbox Series title, from files you supply, on Linux
+through Proton.
 You must own the game. This package contains no game files.
 
 Warp is a fork of larp (https://github.com/larpcity/larp). It adds fixes
@@ -26,8 +27,18 @@ zip; see its README-WINDOWS.txt. This package is for Linux only. For a
 Windows build that people test on Windows, use upstream larp's release:
 https://github.com/larpcity/larp/releases
 
-Upstream larp makes separate test builds with fixes for AMD cards; Warp
-does not have those fixes.
+Warp carries upstream's fixes for AMD cards, switched on for AMD cards
+only: BVH builder fences, first-lane heap indices in pixel shaders,
+size-query heap indices kept apart (amdxc64 crashes), killed pixels
+leaving at the kill, coherent views, loop-exit and join-edge forms, and
+pipelines that survive the driver's compiler crashes (most on Windows
+only; under Proton the translation stays as before); AMD Anti-Lag 2 in
+F10 (off by default, shown on AMD cards only); handhelds and APUs with
+unified memory detected (fewer workers, smaller copy feeds; LARP_UMA and
+LARP_UMA_SINGLE_COPY override); opt-in switches LARP_FSR_VERSION,
+LARP_FSR_FG_VERSION, LARP_HOST_MAX_WAVE and LARP_EVEN_PACING. NVIDIA cards
+run as before. We have not tested any of this on AMD hardware, so AMD
+cards stay untested.
 
 
 What you need
@@ -58,7 +69,7 @@ First start on a Linux desktop
 
 4. Start the game and give the game folder:
 
-     ./play.sh /path/to/the/game/folder
+     ./play.sh ~/Games/YourGame
 
    Warp saves the folder. Later, start the game with ./play.sh only.
 

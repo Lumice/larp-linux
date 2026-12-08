@@ -56,7 +56,7 @@ this package does not contain them. About 134 MB.
 .EXAMPLE
 setup.bat
 .EXAMPLE
-setup.bat -GameDir "D:\Games\GTA VI" -WithShaderReplace
+setup.bat -GameDir "D:\Games\YourGame" -WithShaderReplace
 #>
 [CmdletBinding()]
 param(

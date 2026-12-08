@@ -29,8 +29,17 @@ likely too weak for this game, even if it starts. Reports are welcome.
 
 Experimental and untested: Windows, so this whole package.
 
-Upstream larp makes separate test builds with fixes for AMD cards; Warp
-does not have those fixes.
+Warp carries upstream's fixes for AMD cards, switched on for AMD cards
+only: BVH builder fences, first-lane heap indices in pixel shaders,
+size-query heap indices kept apart (amdxc64 crashes), killed pixels
+leaving at the kill, coherent views, loop-exit and join-edge forms, and
+pipelines that survive the driver's compiler crashes; AMD Anti-Lag 2 in
+F10 (off by default, shown on AMD cards only); handhelds and APUs with
+unified memory detected (fewer workers, smaller copy feeds; LARP_UMA and
+LARP_UMA_SINGLE_COPY override); opt-in switches LARP_FSR_VERSION,
+LARP_FSR_FG_VERSION, LARP_HOST_MAX_WAVE and LARP_EVEN_PACING. NVIDIA cards
+run as before. We have not tested any of this on AMD hardware, so AMD
+cards stay untested.
 
 
 Report problems
