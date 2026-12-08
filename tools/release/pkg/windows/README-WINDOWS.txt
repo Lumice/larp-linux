@@ -20,9 +20,15 @@ Source code: https://github.com/Lumice/larp-linux (GPL-3.0-or-later).
 What is tested
 --------------
 
-Tested: Linux with an NVIDIA card (one RTX 5070 with 12 GB of video
-memory) and GE-Proton. Other NVIDIA cards with enough video memory should
-work on Linux.
+Tested: Linux with an NVIDIA card and GE-Proton, on the system below.
+Other NVIDIA cards with enough video memory should work on Linux.
+
+Tested on (the Linux test system; Windows itself is untested):
+
+  CPU:     AMD Ryzen 5 7600X (6 cores / 12 threads)
+  GPU:     NVIDIA GeForce RTX 5070 12 GB (driver 620.70.06)
+  RAM:     32 GB DDR5
+  Proton:  GE-Proton11-17
 
 Untested, may not run: AMD cards and the Steam Deck. The Steam Deck is
 likely too weak for this game, even if it starts. Reports are welcome.
@@ -75,7 +81,7 @@ First start
    package.
 3. Select the game folder in the window that opens.
    The setup saves it in game-dir.txt. It downloads DLSS (NVIDIA cards),
-   FSR (other cards) and SDL3 (game pads) from their makers. It compares
+   FSR (other cards) and SDL3 from their makers. It compares
    each download with the SHA-256 hash in THIRD-PARTY.txt and keeps only a
    file that matches. If a download fails, the game still starts without
    that part.
@@ -191,10 +197,10 @@ Known problems
 
 1. Not tested on Windows at all (see the top of this file).
 2. It likely needs Windows 11: Windows 10 is not expected to work.
-3. In rare cases, the graphics card stops with a "device lost" error (a GPU
-   hang; the log says "device removal"): the game freezes or goes black,
-   then closes. Starting it again works. Please report it with the logs
-   zip (see "Report problems" above).
+3. In rare cases, the graphics card stops with a "device lost" error (the
+   log says "device removal"): the game freezes or goes black, then closes.
+   Starting it again works. Please report it with the logs zip (see
+   "Report problems" above).
 4. After a long session, textures can stutter. Restarting the game clears
    it.
 

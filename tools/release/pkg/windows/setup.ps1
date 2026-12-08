@@ -9,8 +9,8 @@ parts of that setup that apply to Windows:
 
   - remembers your game folder (game-dir.txt beside this script);
   - downloads the same pinned third-party files from their makers
-    (NVIDIA DLSS on NVIDIA cards, AMD FidelityFX on other cards, SDL3 for
-    game pads), checks the SHA-256 of every file, and puts each one where
+    (NVIDIA DLSS on NVIDIA cards, AMD FidelityFX on other cards, SDL3),
+    checks the SHA-256 of every file, and puts each one where
     larp.exe looks for it (bin\dlss, bin\fsr, bin\SDL3.dll);
   - only when you ask (-WithShaderReplace): upstream larp's replacement
     shaders, from upstream's own release, checked file by file.
@@ -270,7 +270,7 @@ $d3dcompiler = Join-Path $env:SystemRoot 'System32\d3dcompiler_47.dll'
 
 # What is tested, said by every run (README-WINDOWS.txt says the same).
 Write-Note 'Warp for Windows is EXPERIMENTAL and UNTESTED: nobody has run it on real Windows.'
-Write-Note 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton).'
+Write-Note 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton11-17).'
 Write-Note 'Other NVIDIA cards with enough video memory should work on Linux.'
 Write-Note 'Untested, may not run: AMD cards and the Steam Deck. Reports are welcome.'
 if ($vendor -eq 'amd') {

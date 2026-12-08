@@ -1,7 +1,7 @@
 # Warp
 
 Warp lets you play an Xbox Series title, from files you supply, on a Linux
-PC, through Proton (Valve's tool that runs Windows games on Linux). It is a fork of
+PC, through Proton. It is a fork of
 [larp](https://github.com/larpcity/larp) by larpcity and its contributors,
 with fixes and settings that we tested on Linux. Like larp, Warp is free
 software under the GPL, version 3 or later.
@@ -13,8 +13,8 @@ developer or publisher.
 ## What's different from larpcity/larp
 
 Each line says what you notice, whether it is on by default, and how to turn
-it off. A "switch" is an environment variable: set it before you start, for
-example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
+it off. Switches are environment variables; `~/.config/larp/linux.env`
+takes them too (see `linux/config.example.env`).
 
 - **A Linux launcher and setup.** Run `./linux/setup.sh` once, then
   `./play.sh`. The setup downloads DLSS, FSR and SDL3 from their makers and
@@ -82,9 +82,8 @@ example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
 
 ## Who it's for
 
-- **Tested:** Linux with an NVIDIA card (one RTX 5070 with 12 GB of video
-  memory) and GE-Proton. Other NVIDIA cards with enough video memory should
-  work.
+- **Tested:** Linux with an NVIDIA card and GE-Proton, on the system below.
+  Other NVIDIA cards with enough video memory should work.
 - **Untested, may not run:** AMD cards and the Steam Deck. Nobody here has
   tried them. The Steam Deck is likely too weak for this game, even if it
   starts. Reports are welcome.
@@ -94,6 +93,13 @@ example in `~/.config/larp/linux.env` (see `linux/config.example.env`).
 Warp carries upstream's fixes for AMD cards (see the list above), switched
 on for AMD cards only. We have not tested them on AMD hardware, so AMD cards
 stay untested.
+
+Tested on:
+
+- CPU: AMD Ryzen 5 7600X (6 cores / 12 threads)
+- GPU: NVIDIA GeForce RTX 5070 12 GB (driver 620.70.06)
+- RAM: 32 GB DDR5
+- Proton: GE-Proton11-17
 
 ## Install and play
 
@@ -116,14 +122,16 @@ usable.
 
 ## Known problems
 
-1. In rare cases, the graphics card stops with a "device lost" error (a GPU
-   hang; the log says "device removal"): the game freezes or goes black,
-   then closes. Starting it again works. Please report it
-   with the log (see below).
+1. In rare cases, the graphics card stops with a "device lost" error (the
+   log says "device removal"): the game freezes or goes black, then closes.
+   Starting it again works. Please report it with the log (see below).
 2. After a long session, textures can stutter. This version reduces the
    problem more, but it is not yet proven over very long sessions.
    Restarting the game clears it.
-3. If the game does not start, read `~/.local/share/larp/play.log`.
+3. The first start on a new Proton version rebuilds the pipeline cache,
+   once per Proton version: in our test about 7.5 GB more disk and a longer
+   hold at start-up.
+4. If the game does not start, read `~/.local/share/larp/play.log`.
 
 The Windows zip has its own list in its `README-WINDOWS.txt` (it likely needs
 Windows 11).

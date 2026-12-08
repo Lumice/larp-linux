@@ -35,7 +35,7 @@ Options:
   --dlss-dir <dir>     Copy/symlink user-provided nvngx_dlss.dll from <dir>
   --skip-d3dcompiler   Skip winetricks installation of native d3dcompiler_47.dll
   --force-d3dcompiler  Reinstall native d3dcompiler_47.dll via winetricks even if present
-  --skip-fsr           AMD: do not fetch AMD's signed FidelityFX DLLs (FSR 4 upscaling and frame generation)
+  --skip-fsr           AMD: do not fetch AMD's signed FidelityFX DLLs (FSR 4)
   --skip-dlss          NVIDIA: do not fetch NVIDIA's DLSS DLLs
   --skip-sdl           do not fetch SDL3.dll (Warp then reads pads through XInput)
   --with-agility       also fetch Microsoft's Agility SDK D3D12 runtime (does nothing under Proton)
@@ -147,7 +147,7 @@ SHADER_REPLACE_MANIFEST_SHA256='8184ee01a49e00af9353e44278fcb3936f4407efaf4aa0ef
 
 # Warp: what is tested, said by every setup run (README.txt says the same).
 warp_platform_note() {
-  printf 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton).\n'
+  printf 'Warp is tested only on Linux with an NVIDIA card (RTX 5070 12 GB, GE-Proton11-17).\n'
   printf 'Other NVIDIA cards with enough video memory should work.\n'
   printf 'Untested, may not run: AMD cards and the Steam Deck. Reports are welcome.\n'
   printf 'Experimental and untested: the Windows zip.\n'

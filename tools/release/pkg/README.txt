@@ -14,9 +14,15 @@ Source code: https://github.com/Lumice/larp-linux (GPL-3.0-or-later).
 What is tested
 --------------
 
-Tested: Linux with an NVIDIA card (one RTX 5070 with 12 GB of video
-memory) and GE-Proton. Other NVIDIA cards with enough video memory should
-work.
+Tested: Linux with an NVIDIA card and GE-Proton, on the system below.
+Other NVIDIA cards with enough video memory should work.
+
+Tested on:
+
+  CPU:     AMD Ryzen 5 7600X (6 cores / 12 threads)
+  GPU:     NVIDIA GeForce RTX 5070 12 GB (driver 620.70.06)
+  RAM:     32 GB DDR5
+  Proton:  GE-Proton11-17
 
 Untested, may not run: AMD cards and the Steam Deck. Nobody has tried this
 package on them. The Steam Deck is likely too weak for this game, even if
@@ -45,8 +51,9 @@ What you need
 -------------
 
 1. The game folder. It contains game_scarlett_master.exe.
-2. Steam with Proton Experimental, or GE-Proton 11-16 or newer.
-3. winetricks, curl and unzip. Your package manager has them.
+2. Steam with GE-Proton 11-16 or newer, or Proton Experimental. We tested
+   GE-Proton11-17.
+3. winetricks, curl and unzip.
 4. umu-launcher (recommended). Without it, Warp starts Proton's own
    script, which needs python3.
 
@@ -60,12 +67,12 @@ First start on a Linux desktop
 
      ./linux/setup.sh
 
-   The setup makes a Proton prefix (a private Windows folder for the game)
-   in ~/.local/share/larp. It installs Microsoft's d3dcompiler_47 with
-   winetricks. It downloads DLSS (NVIDIA cards), FSR (other cards) and
-   SDL3 (game pads) from their makers. It compares each download with the
-   SHA-256 hash in THIRD-PARTY.txt and keeps only a file that matches. If a
-   download fails, the game still starts without that part.
+   The setup makes a Proton prefix in ~/.local/share/larp. It installs
+   Microsoft's d3dcompiler_47 with winetricks. It downloads DLSS (NVIDIA
+   cards), FSR (other cards) and SDL3 from their makers. It compares each
+   download with the SHA-256 hash in THIRD-PARTY.txt and keeps only a file
+   that matches. If a download fails, the game still starts without that
+   part.
 
 4. Start the game and give the game folder:
 
@@ -151,14 +158,16 @@ if you see it, leave them off.
 Known problems
 --------------
 
-1. In rare cases, the graphics card stops with a "device lost" error (a GPU
-   hang; the log says "device removal"): the game freezes or goes black,
-   then closes. Starting it again works. Please report it
-   with play.log (see below).
+1. In rare cases, the graphics card stops with a "device lost" error (the
+   log says "device removal"): the game freezes or goes black, then closes.
+   Starting it again works. Please report it with play.log (see below).
 2. After a long session, textures can stutter. This version reduces the
    problem more, but it is not yet proven over very long sessions.
    Restarting the game clears it.
-3. If the game does not start, read ~/.local/share/larp/play.log. Attach
+3. The first start on a new Proton version rebuilds the pipeline cache,
+   once per Proton version: in our test about 7.5 GB more disk and a longer
+   hold at start-up.
+4. If the game does not start, read ~/.local/share/larp/play.log. Attach
    that file when you report a problem.
 
 
